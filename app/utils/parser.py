@@ -1,3 +1,10 @@
+"""
+文件名解析器（旧版）
+
+DEPRECATED: 此模块已废弃，仅被旧版 API (/api/xxx) 使用。
+新版 API (/api/v2/xxx) 不再依赖文件名解析，改用客户端直接传递元数据。
+待旧版 API 完全下线后可删除此文件。
+"""
 from pathlib import Path
 from typing import Optional
 from dataclasses import dataclass

@@ -5,6 +5,11 @@ from sqlalchemy import Column, Integer, String, DateTime, Float, Text, ForeignKe
 from app.models.database import Base
 
 
+# ==================== 旧版数据模型（已废弃，保留用于数据迁移）====================
+# DEPRECATED: 请使用新版的 Model, ModelVersion, ImageRecordNew, TrainingTaskNew
+# 这些模型对应的旧 API 仍然保留在 /api/xxx 路由下，待完全迁移后可删除
+
+
 class ImageRecord(Base):
     """图片记录表"""
     __tablename__ = "images"
