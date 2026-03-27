@@ -10,6 +10,10 @@ class Settings(BaseSettings):
     # 数据目录
     data_dir: Path = Path("/data")
 
+    # 模型存储目录
+    base_models_dir: Path = Path("/data/base-models")  # 基础模型缓存目录
+    models_dir: Path = Path("/data/models")  # 训练后的版本化模型目录
+
     # 日志配置
     log_dir: Path = Path("/data/logs")
     log_level: str = "INFO"

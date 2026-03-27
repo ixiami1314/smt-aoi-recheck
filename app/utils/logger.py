@@ -101,9 +101,19 @@ def log_training_event(task_id: str, event: str, details: dict = None):
     logger.info(f"[TRAIN] {task_id}: {event}{detail_str}")
 
 
-def log_inference_event(group_type: str, group_id: str, prediction: str, confidence: float, duration_ms: float):
+def log_inference_event(
+    model_id: int,
+    image: str,
+    prediction: str,
+    confidence: float,
+    mode: str = "yolo",
+    duration_ms: float = None,
+):
     """记录推理事件日志"""
-    logger.info(f"[INFER] {group_type}/{group_id}: {prediction} ({confidence:.2%}) - {duration_ms:.2f}ms")
+    msg = f"[INFER] model={model_id} image={image}: {prediction} ({confidence:.2%}) mode={mode}"
+    if duration_ms is not None:
+        msg += f" - {duration_ms:.2f}ms"
+    logger.info(msg)
 
 
 def log_data_event(event: str, count: int = None, details: dict = None):

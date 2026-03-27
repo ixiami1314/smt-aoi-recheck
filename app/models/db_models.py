@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from sqlalchemy import Column, Integer, String, DateTime, Float, Text, ForeignKey
+from sqlalchemy.types import LargeBinary
 
 from app.models.database import Base
 
@@ -128,3 +129,31 @@ class TrainingTaskNew(Base):
     created_at = Column(DateTime, default=datetime.now)
     started_at = Column(DateTime, nullable=True)
     completed_at = Column(DateTime, nullable=True)
+
+
+class ModelPrototype(Base):
+    """模型原型特征表 - 存储OK/NG的多个特征原型"""
+    __tablename__ = "model_prototypes"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    model_id = Column(Integer, ForeignKey("models_new.id"), nullable=False)
+
+    # 原型类型
+    prototype_type = Column(String(10), nullable=False)  # "OK" 或 "NG"
+
+    # 聚类信息
+    cluster_id = Column(Integer, nullable=False)  # 聚类编号
+
+    # 特征向量 (numpy array 序列化)
+    feature_vector = Column(LargeBinary, nullable=False)
+
+    # 统计信息
+    sample_count = Column(Integer, default=0)  # 该聚类包含的样本数
+
+    # 代表图（用于可视化）
+    representative_image_id = Column(Integer, ForeignKey("images_new.id"), nullable=True)
+
+    # 来源批次
+    source_batches = Column(Text, nullable=True)  # JSON list of batch_ids
+
+    created_at = Column(DateTime, default=datetime.now)

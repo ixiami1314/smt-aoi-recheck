@@ -2,7 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
-from app.api import data, similarity, train, infer, models, versions
+from app.api import data, similarity, train, infer, models, versions, prototypes
 from app.models.database import init_db
 
 app = FastAPI(
@@ -26,6 +26,7 @@ app.include_router(data.router)
 app.include_router(train.router)
 app.include_router(infer.router)
 app.include_router(similarity.router)
+app.include_router(prototypes.router)
 
 
 @app.on_event("startup")

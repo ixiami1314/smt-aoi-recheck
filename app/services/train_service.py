@@ -16,6 +16,7 @@ from app.services.data_service import DataService
 from app.config import settings
 from app.utils.logger import logger, log_training_event
 
+
 # 尝试导入 ultralytics
 ULTRALYTICS_AVAILABLE = True
 try:
@@ -23,6 +24,44 @@ try:
 except ImportError:
     ULTRALYTICS_AVAILABLE = False
     logger.warning("ultralytics 未安装，训练功能不可用")
+
+
+def get_base_model_path(model_name: str) -> str:
+    """获取基础模型路径，如不存在则下载到缓存目录
+
+    Args:
+        model_name: 模型名称，如 "yolov8n-cls"
+
+    Returns:
+        模型文件路径
+    """
+    if not ULTRALYTICS_AVAILABLE:
+        raise RuntimeError("ultralytics 未安装")
+
+    # 确保缓存目录存在
+    settings.base_models_dir.mkdir(parents=True, exist_ok=True)
+
+    # 检查缓存中是否已存在
+    cached_path = settings.base_models_dir / f"{model_name}.pt"
+    if cached_path.exists():
+        logger.info(f"使用缓存的基础模型: {cached_path}")
+        return str(cached_path)
+
+    # 不存在则让 YOLO 下载，然后移动到缓存目录
+    logger.info(f"下载基础模型: {model_name}")
+    model = YOLO(f"{model_name}.pt")
+
+    # YOLO 下载后会放到 ~/.config/ultralytics/ 目录
+    # 我们需要将模型保存到缓存目录
+    import os
+
+    # 获取下载后的模型路径
+    downloaded_path = model.ckpt_path if hasattr(model, 'ckpt_path') else f"{model_name}.pt"
+    if os.path.exists(downloaded_path) and downloaded_path != str(cached_path):
+        shutil.move(downloaded_path, str(cached_path))
+        logger.info(f"基础模型已缓存到: {cached_path}")
+
+    return str(cached_path)
 
 
 class TrainService:
@@ -206,15 +245,27 @@ class TrainService:
         config: Dict[str, Any],
     ) -> tuple[Path, Dict[str, float]]:
         """执行模型训练"""
-        model = YOLO(f"{config['model']}.pt")
+        # 获取缓存的预训练模型路径
+        base_model_name = config.get("model", "yolov8n-cls")
+        base_model_path = get_base_model_path(base_model_name)
+
+        model = YOLO(base_model_path)
+
+        # 获取模型信息用于构建版本化存储路径
+        task = await self._get_task(task_id)
+        model_obj = await self._get_model(task.model_id)
+
+        # 版本化存储目录: /data/models/${model_name}/${version}/
+        version_dir = settings.models_dir / model_obj.name / f"v{task.target_version}"
+        version_dir.mkdir(parents=True, exist_ok=True)
 
         results = model.train(
             data=str(data_dir),
             epochs=config["epochs"],
             imgsz=config["img_size"],
             batch=config["batch_size"],
-            project=str(settings.data_dir / "runs"),
-            name=task_id,
+            project=str(version_dir),
+            name="train",
             exist_ok=True,
         )
 
