@@ -32,6 +32,13 @@ from app.api.versions import router as versions_router
 app.include_router(models_router)
 app.include_router(versions_router)
 
+# 新版 API（v2）- 数据和训练
+from app.api.data_new import router as data_new_router
+from app.api.train_new import router as train_new_router
+
+app.include_router(data_new_router)
+app.include_router(train_new_router)
+
 
 @app.on_event("startup")
 async def startup():
