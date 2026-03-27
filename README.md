@@ -183,6 +183,56 @@ pytest tests/ -v
 
 使用 Python 3.10+ 特性，遵循 PEP 8 规范。
 
+## v2 API（推荐）
+
+v2 API 采用松耦合架构，推荐用于新项目。
+
+### 主要特性
+
+- **模型管理**：显式创建和管理模型实体
+- **版本控制**：支持多版本并存，可热切换
+- **标签导入**：图片标签由调用者提供（OK/NG/NA）
+- **原子切换**：先加载新版本，再激活，零停机部署
+
+### 快速示例
+
+```bash
+# 创建模型
+curl -X POST http://localhost:10000/api/v2/models \
+  -H "Content-Type: application/json" \
+  -d '{"name": "P080", "type": "point"}'
+
+# 导入数据
+curl -X POST http://localhost:10000/api/v2/images/import \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model_id": 1,
+    "batch_id": "batch-001",
+    "images": [
+      {"path": "/data/img1.jpg", "label": "OK"},
+      {"path": "/data/img2.jpg", "label": "NG"}
+    ]
+  }'
+
+# 训练
+curl -X POST http://localhost:10000/api/v2/train/start \
+  -H "Content-Type: application/json" \
+  -d '{"model_id": 1, "batch_ids": ["batch-001"]}'
+
+# 热切换部署
+curl -X POST http://localhost:10000/api/v2/versions/1/load
+curl -X POST http://localhost:10000/api/v2/versions/1/activate
+
+# 推理
+curl -X POST http://localhost:10000/api/v2/infer/predict \
+  -H "Content-Type: application/json" \
+  -d '{"model_id": 1, "image_path": "/data/test.jpg"}'
+```
+
+### v2 API 文档
+
+详细文档请参阅 [docs/api-v2.md](docs/api-v2.md)
+
 ## License
 
 MIT
