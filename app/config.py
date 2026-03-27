@@ -10,6 +10,12 @@ class Settings(BaseSettings):
     # 数据目录
     data_dir: Path = Path("/data")
 
+    # 日志配置
+    log_dir: Path = Path("/data/logs")
+    log_level: str = "INFO"
+    log_max_bytes: int = 10 * 1024 * 1024  # 10MB
+    log_backup_count: int = 5
+
     # 数据库
     database_url: str = "sqlite+aiosqlite:////data/metadata.db"
 

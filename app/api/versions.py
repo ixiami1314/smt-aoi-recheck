@@ -7,7 +7,7 @@ from app.models.database import get_db
 from app.services.version_service import VersionService
 from app.utils.logger import logger
 
-router = APIRouter(prefix="/api/v2/versions", tags=["版本管理"])
+router = APIRouter(prefix="/api/versions", tags=["版本管理"])
 
 
 class VersionLoadRequest(BaseModel):

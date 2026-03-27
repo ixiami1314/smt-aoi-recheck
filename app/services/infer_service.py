@@ -1,18 +1,18 @@
 from pathlib import Path
 from typing import Optional, List, Dict, Any
+import time
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.db_models import ModelRecord, ImageRecord
-from app.models.schemas import GroupType
+from app.models.db_models import Model, ModelVersion, ImageRecordNew
 from app.core.classifier import get_model_manager
 from app.config import settings
-from app.utils.logger import logger
+from app.utils.logger import logger, log_inference_event
 
 
 class InferService:
-    """推理服务"""
+    """推理服务（新版）"""
 
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -20,100 +20,80 @@ class InferService:
 
     async def predict(
         self,
+        model_id: int,
         image_path: str,
-        group_type: GroupType,
-        group_id: str,
-        include_similar: bool = False,
     ) -> Dict[str, Any]:
-        """单张图片推理"""
-        # 获取模型路径
-        model_record = await self._get_active_model(group_type, group_id)
+        """单张图片推理
 
-        if not model_record:
-            raise ValueError(f"未找到模型: {group_type}/{group_id}")
+        Args:
+            model_id: 模型ID
+            image_path: 图片路径
 
-        # 加载模型并推理
+        Returns:
+            推理结果
+        """
+        start_time = time.time()
+
+        # 获取模型和激活版本
+        model, version = await self._get_active_version(model_id)
+
+        if not version:
+            raise ValueError(f"模型无激活版本，请先激活一个版本: model_id={model_id}")
+
+        if not version.is_loaded:
+            raise ValueError(f"版本未加载，请先加载版本: version_id={version.id}")
+
+        if not version.file_path:
+            raise ValueError(f"版本模型文件不存在: version_id={version.id}")
+
+        # 获取分类器
+        model_key = f"{model.name}_v{version.version}"
         classifier = self.model_manager.get_model(
-            group_type.value,
-            group_id,
-            model_record.file_path,
+            model_key,
+            model_key,
+            version.file_path,
         )
 
+        # 推理
         result = classifier.predict(image_path)
 
-        # 添加模型信息
-        result["model_version"] = model_record.version
-        result["group_type"] = group_type.value
-        result["group_id"] = group_id
+        duration = (time.time() - start_time) * 1000
 
-        # 添加相似案例
-        if include_similar:
-            result["similar_cases"] = await self._get_similar_cases(
-                image_path, group_type, group_id
-            )
+        # 添加模型信息
+        result["model_id"] = model_id
+        result["model_name"] = model.name
+        result["version"] = version.version
+        result["inference_time_ms"] = round(duration, 2)
+
+        # 记录日志
+        log_inference_event(
+            group_type=model.type,
+            group_id=model.name,
+            prediction=result.get("prediction", "unknown"),
+            confidence=result.get("confidence", 0),
+            duration_ms=duration,
+        )
 
         return result
 
-    async def _get_similar_cases(
-        self,
-        image_path: str,
-        group_type: GroupType,
-        group_id: str,
-    ) -> List[Dict[str, Any]]:
-        """获取相似案例"""
-        import json
-        import numpy as np
-        from app.core.feature_extractor import get_extractor, FeatureExtractor
-
-        filename = Path(image_path).name
-        stmt = select(ImageRecord).where(ImageRecord.filename == filename)
-        img_record = await self.db.execute(stmt)
-        img_record = img_record.scalar_one_or_none()
-
-        if not img_record or not img_record.feature_vector:
-            return []
-
-        query_vec = np.array(json.loads(img_record.feature_vector))
-
-        # 查找相似图片
-        similar_stmt = (
-            select(ImageRecord)
-            .where(
-                ImageRecord.group_type == group_type.value,
-                ImageRecord.group_id == group_id,
-                ImageRecord.feature_vector.isnot(None),
-            )
-            .limit(10)
-        )
-        similar_result = await self.db.execute(similar_stmt)
-        similar_records = similar_result.scalars().all()
-
-        similar_cases = []
-        for r in similar_records:
-            if r.id == img_record.id:
-                continue
-            vec = np.array(json.loads(r.feature_vector))
-            sim = FeatureExtractor.cosine_similarity(query_vec, vec)
-            similar_cases.append({
-                "image": r.filename,
-                "label": r.label,
-                "similarity": round(sim, 4),
-            })
-
-        similar_cases.sort(key=lambda x: x["similarity"], reverse=True)
-        return similar_cases[:3]
-
     async def predict_batch(
         self,
+        model_id: int,
         image_paths: List[str],
-        group_type: GroupType,
-        group_id: str,
     ) -> List[Dict[str, Any]]:
-        """批量推理"""
+        """批量推理
+
+        Args:
+            model_id: 模型ID
+            image_paths: 图片路径列表
+
+        Returns:
+            推理结果列表
+        """
         results = []
         for path in image_paths:
             try:
-                result = await self.predict(path, group_type, group_id)
+                result = await self.predict(model_id, path)
                 results.append(result)
             except Exception as e:
                 results.append({
@@ -122,87 +102,67 @@ class InferService:
                 })
         return results
 
-    async def list_models(self) -> List[Dict[str, Any]]:
-        """列出所有可用模型"""
-        stmt = select(ModelRecord).where(ModelRecord.is_active == 1)
-        result = await self.db.execute(stmt)
-        records = result.scalars().all()
+    async def get_infer_status(self, model_id: int) -> Dict[str, Any]:
+        """获取模型推理状态
 
-        return [
-            {
-                "id": r.id,
-                "group_type": r.group_type,
-                "group_id": r.group_id,
-                "version": r.version,
-                "accuracy": r.accuracy,
-                "created_at": r.created_at,
-            }
-            for r in records
-        ]
+        Args:
+            model_id: 模型ID
 
-    async def get_model_info(
-        self,
-        group_type: GroupType,
-        group_id: str,
-    ) -> Optional[Dict[str, Any]]:
-        """获取指定组的模型信息"""
-        record = await self._get_active_model(group_type, group_id)
+        Returns:
+            推理状态信息
+        """
+        model = await self._get_model(model_id)
+        if not model:
+            raise ValueError(f"模型不存在: {model_id}")
 
-        if not record:
-            return None
+        active_version = None
+        if model.active_version_id:
+            version = await self._get_version(model.active_version_id)
+            if version:
+                active_version = {
+                    "id": version.id,
+                    "version": version.version,
+                    "status": version.status,
+                    "is_loaded": bool(version.is_loaded),
+                    "trained_at": version.trained_at,
+                }
 
-        import json
+        # 获取版本列表
+        versions = await self._list_versions(model_id)
+
         return {
-            "group_type": record.group_type,
-            "group_id": record.group_id,
-            "version": record.version,
-            "file_path": record.file_path,
-            "config": json.loads(record.config) if record.config else {},
-            "metrics": json.loads(record.metrics) if record.metrics else {},
-            "accuracy": record.accuracy,
-            "created_at": record.created_at,
+            "model_id": model_id,
+            "model_name": model.name,
+            "model_type": model.type,
+            "active_version": active_version,
+            "available_versions": len(versions),
+            "loaded_versions": sum(1 for v in versions if v.is_loaded),
         }
 
-    async def load_model(
-        self,
-        group_type: GroupType,
-        group_id: str,
-    ) -> bool:
-        """预加载模型到GPU"""
-        record = await self._get_active_model(group_type, group_id)
-
-        if not record:
-            return False
-
-        self.model_manager.get_model(
-            group_type.value,
-            group_id,
-            record.file_path,
-        )
-        return True
-
-    async def unload_model(
-        self,
-        group_type: GroupType,
-        group_id: str,
-    ) -> bool:
-        """卸载模型释放显存"""
-        return self.model_manager.unload_model(group_type.value, group_id)
-
-    async def _get_active_model(
-        self,
-        group_type: GroupType,
-        group_id: str,
-    ) -> Optional[ModelRecord]:
-        """获取激活的模型"""
-        stmt = (
-            select(ModelRecord)
-            .where(
-                ModelRecord.group_type == group_type.value,
-                ModelRecord.group_id == group_id,
-                ModelRecord.is_active == 1,
-            )
-            .order_by(ModelRecord.created_at.desc())
-        )
+    async def _get_model(self, model_id: int) -> Optional[Model]:
+        stmt = select(Model).where(Model.id == model_id)
         result = await self.db.execute(stmt)
         return result.scalar_one_or_none()
+
+    async def _get_version(self, version_id: int) -> Optional[ModelVersion]:
+        stmt = select(ModelVersion).where(ModelVersion.id == version_id)
+        result = await self.db.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def _get_active_version(self, model_id: int) -> tuple[Optional[Model], Optional[ModelVersion]]:
+        """获取模型和激活版本"""
+        model = await self._get_model(model_id)
+        if not model or not model.active_version_id:
+            return model, None
+
+        version = await self._get_version(model.active_version_id)
+        return model, version
+
+    async def _list_versions(self, model_id: int) -> List[ModelVersion]:
+        stmt = (
+            select(ModelVersion)
+            .where(ModelVersion.model_id == model_id)
+            .order_by(ModelVersion.version.desc())
+        )
+        result = await self.db.execute(stmt)
+        return list(result.scalars().all())

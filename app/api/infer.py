@@ -1,31 +1,26 @@
+import time
+from pathlib import Path
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException
+
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.database import get_db
-from app.models.schemas import GroupType
 from app.services.infer_service import InferService
+from app.utils.logger import logger, log_inference_event
 
 router = APIRouter(prefix="/api/infer", tags=["模型推理"])
 
 
 class PredictRequest(BaseModel):
+    model_id: int
     image_path: str
-    group_type: GroupType
-    group_id: str
-    include_similar: Optional[bool] = False
 
 
 class BatchPredictRequest(BaseModel):
+    model_id: int
     image_paths: List[str]
-    group_type: GroupType
-    group_id: str
-
-
-class LoadModelRequest(BaseModel):
-    group_type: GroupType
-    group_id: str
 
 
 def get_service(db: AsyncSession = Depends(get_db)) -> InferService:
@@ -35,73 +30,99 @@ def get_service(db: AsyncSession = Depends(get_db)) -> InferService:
 @router.post("/predict")
 async def predict(
     request: PredictRequest,
+    req: Request,
     service: InferService = Depends(get_service),
 ):
-    """单张图片推理"""
+    """单张图片推理
+
+    使用模型的激活版本进行推理。
+    如果模型没有激活版本，返回错误。
+    """
+    start_time = time.time()
+    client_ip = req.client.host if req.client else "unknown"
+    image_name = Path(request.image_path).name
+
+    logger.info(
+        f"[API] 推理请求: image={image_name}, "
+        f"model_id={request.model_id}, client={client_ip}"
+    )
+
     try:
-        return await service.predict(
+        result = await service.predict(
+            request.model_id,
             request.image_path,
-            request.group_type,
-            request.group_id,
-            request.include_similar,
         )
+
+        duration = (time.time() - start_time) * 1000
+        result["total_time_ms"] = round(duration, 2)
+
+        return result
     except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+        logger.error(f"[API] 推理失败: {str(e)}")
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.post("/batch")
 async def batch_predict(
     request: BatchPredictRequest,
+    req: Request,
     service: InferService = Depends(get_service),
 ):
-    """批量推理"""
-    return await service.predict_batch(
-        request.image_paths,
-        request.group_type,
-        request.group_id,
+    """批量推理
+
+    对多张图片进行推理，使用模型的激活版本。
+    单张图片失败不会影响其他图片的推理。
+    """
+    start_time = time.time()
+    client_ip = req.client.host if req.client else "unknown"
+
+    logger.info(
+        f"[API] 批量推理: count={len(request.image_paths)}, "
+        f"model_id={request.model_id}, client={client_ip}"
     )
 
+    results = await service.predict_batch(
+        request.model_id,
+        request.image_paths,
+    )
 
-@router.get("/models")
-async def list_models(
+    duration = (time.time() - start_time) * 1000
+    success_count = sum(1 for r in results if "error" not in r)
+
+    logger.info(
+        f"[API] 批量推理完成: success={success_count}/{len(request.image_paths)}, "
+        f"duration={duration:.2f}ms"
+    )
+
+    return {
+        "total": len(results),
+        "success": success_count,
+        "duration_ms": round(duration, 2),
+        "results": results,
+    }
+
+
+@router.get("/status/{model_id}")
+async def get_infer_status(
+    model_id: int,
     service: InferService = Depends(get_service),
 ):
-    """列出可用模型"""
-    return await service.list_models()
+    """获取模型推理状态
+
+    返回：
+    - 模型基本信息
+    - 激活版本信息
+    - 可用版本数量
+    - 已加载版本数量
+    """
+    try:
+        status = await service.get_infer_status(model_id)
+        return status
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
 
-@router.get("/models/{group_type}/{group_id}")
-async def get_model_info(
-    group_type: GroupType,
-    group_id: str,
-    service: InferService = Depends(get_service),
-):
-    """获取指定组的模型信息"""
-    result = await service.get_model_info(group_type, group_id)
-    if not result:
-        raise HTTPException(status_code=404, detail="模型不存在")
-    return result
-
-
-@router.post("/models/load")
-async def load_model(
-    request: LoadModelRequest,
-    service: InferService = Depends(get_service),
-):
-    """预加载模型"""
-    success = await service.load_model(request.group_type, request.group_id)
-    if success:
-        return {"message": "模型加载成功"}
-    raise HTTPException(status_code=404, detail="模型不存在")
-
-
-@router.post("/models/unload")
-async def unload_model(
-    request: LoadModelRequest,
-    service: InferService = Depends(get_service),
-):
-    """卸载模型"""
-    success = await service.unload_model(request.group_type, request.group_id)
-    if success:
-        return {"message": "模型已卸载"}
-    return {"message": "模型未加载"}
+@router.get("/health")
+async def health_check():
+    """健康检查"""
+    return {"status": "ok", "service": "infer"}

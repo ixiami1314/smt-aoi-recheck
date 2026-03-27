@@ -2,13 +2,13 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
-from app.api import data, similarity, train, infer
+from app.api import data, similarity, train, infer, models, versions
 from app.models.database import init_db
 
 app = FastAPI(
     title=settings.app_name,
-    version="0.1.0",
-    description="SMT AOI AI复检系统 - 基于YOLO的NG图片智能复检",
+    version="0.2.0",
+    description="SMT AOI AI复检系统 - 基于YOLO的NG图片智能复检（松耦合架构）",
 )
 
 app.add_middleware(
@@ -20,34 +20,12 @@ app.add_middleware(
 )
 
 # 注册路由
+app.include_router(models.router)
+app.include_router(versions.router)
 app.include_router(data.router)
-app.include_router(similarity.router)
 app.include_router(train.router)
 app.include_router(infer.router)
-
-# 新版 API（v2）
-from app.api.models import router as models_router
-from app.api.versions import router as versions_router
-
-app.include_router(models_router)
-app.include_router(versions_router)
-
-# 新版 API（v2）- 数据和训练
-from app.api.data_new import router as data_new_router
-from app.api.train_new import router as train_new_router
-
-app.include_router(data_new_router)
-app.include_router(train_new_router)
-
-# 新版 API（v2）- 推理
-from app.api.infer_new import router as infer_new_router
-
-app.include_router(infer_new_router)
-
-# 新版 API（v2）- 相似度分析
-from app.api.similarity_new import router as similarity_new_router
-
-app.include_router(similarity_new_router)
+app.include_router(similarity.router)
 
 
 @app.on_event("startup")
@@ -59,7 +37,7 @@ async def startup():
 @app.get("/api/health")
 async def health_check():
     """健康检查"""
-    return {"status": "ok", "version": "0.1.0"}
+    return {"status": "ok", "version": "0.2.0"}
 
 
 @app.get("/api/system/gpu")
@@ -88,6 +66,6 @@ async def system_info():
     return {
         "python_version": platform.python_version(),
         "platform": platform.platform(),
-        "app_version": "0.1.0",
+        "app_version": "0.2.0",
         "data_dir": str(settings.data_dir),
     }

@@ -7,7 +7,7 @@ from app.models.schemas import ModelType, ModelCreate, ModelResponse
 from app.services.model_service import ModelService
 from app.utils.logger import logger
 
-router = APIRouter(prefix="/api/v2/models", tags=["模型管理"])
+router = APIRouter(prefix="/api/models", tags=["模型管理"])
 
 
 def get_service(db: AsyncSession = Depends(get_db)) -> ModelService:
