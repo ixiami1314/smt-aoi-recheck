@@ -44,6 +44,11 @@ from app.api.infer_new import router as infer_new_router
 
 app.include_router(infer_new_router)
 
+# 新版 API（v2）- 相似度分析
+from app.api.similarity_new import router as similarity_new_router
+
+app.include_router(similarity_new_router)
+
 
 @app.on_event("startup")
 async def startup():
