@@ -63,3 +63,63 @@ class TrainTask(Base):
     created_at = Column(DateTime, default=datetime.now)
     started_at = Column(DateTime, nullable=True)
     completed_at = Column(DateTime, nullable=True)
+
+
+# ==================== 新版数据模型（松耦合架构）====================
+
+class Model(Base):
+    """模型表"""
+    __tablename__ = "models_new"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(100), nullable=False, unique=True)  # 模型名称，如 "P080"
+    type = Column(String(20), nullable=False)  # "point" | "part"
+    active_version_id = Column(Integer, ForeignKey("model_versions.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
+class ModelVersion(Base):
+    """模型版本表"""
+    __tablename__ = "model_versions"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    model_id = Column(Integer, ForeignKey("models_new.id"), nullable=False)
+    version = Column(Integer, nullable=False)  # 1, 2, 3...
+    status = Column(String(20), default="training")  # training, completed, failed
+    file_path = Column(String(500), nullable=True)
+    metrics = Column(Text)  # JSON
+    is_loaded = Column(Integer, default=0)  # 是否在GPU中
+    trained_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class ImageRecordNew(Base):
+    """图片记录表（简化版）"""
+    __tablename__ = "images_new"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    model_id = Column(Integer, ForeignKey("models_new.id"), nullable=False)
+    file_path = Column(String(500), nullable=False)
+    label = Column(String(10), nullable=False)  # OK, NG, NA
+    batch_id = Column(String(100), nullable=False, index=True)
+    feature_vector = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class TrainingTaskNew(Base):
+    """训练任务表"""
+    __tablename__ = "train_tasks_new"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    task_id = Column(String(50), unique=True, nullable=False)
+    model_id = Column(Integer, ForeignKey("models_new.id"), nullable=False)
+    target_version = Column(Integer, nullable=False)
+    batch_ids = Column(Text, nullable=False)  # JSON list
+    status = Column(String(20), default="pending")
+    progress = Column(Integer, default=0)
+    error_message = Column(Text)
+    config = Column(Text)
+    created_at = Column(DateTime, default=datetime.now)
+    started_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)

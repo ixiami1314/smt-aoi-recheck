@@ -165,3 +165,69 @@ class ExtractFeaturesRequest(BaseModel):
     """特征提取请求"""
     group_type: GroupType
     group_id: str
+
+
+# ==================== 新版 API 模型（松耦合架构）====================
+
+class ModelType(str, Enum):
+    """模型类型"""
+    POINT = "point"
+    PART = "part"
+
+
+class LabelTypeNew(str, Enum):
+    """标签类型（新版）"""
+    OK = "OK"
+    NG = "NG"
+    NA = "NA"
+
+
+class ModelCreate(BaseModel):
+    """创建模型请求"""
+    name: str
+    type: ModelType
+
+
+class ModelResponse(BaseModel):
+    """模型响应"""
+    id: int
+    name: str
+    type: str
+    active_version_id: Optional[int]
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class ImageImportItem(BaseModel):
+    """单个图片导入项"""
+    path: str
+    label: LabelTypeNew
+
+
+class ImageImportRequest(BaseModel):
+    """批量导入图片请求"""
+    model_id: int
+    batch_id: str
+    images: List[ImageImportItem]
+
+
+class TrainStartRequestNew(BaseModel):
+    """启动训练请求（新版）"""
+    model_id: int
+    batch_ids: List[str]
+    epochs: Optional[int] = 50
+    batch_size: Optional[int] = 32
+
+
+class PredictRequestNew(BaseModel):
+    """推理请求（新版）"""
+    model_id: int
+    image_path: str
+    include_similar: Optional[bool] = False
+
+
+class VersionLoadRequest(BaseModel):
+    """版本操作请求"""
+    version_id: int
