@@ -39,6 +39,11 @@ from app.api.train_new import router as train_new_router
 app.include_router(data_new_router)
 app.include_router(train_new_router)
 
+# 新版 API（v2）- 推理
+from app.api.infer_new import router as infer_new_router
+
+app.include_router(infer_new_router)
+
 
 @app.on_event("startup")
 async def startup():
