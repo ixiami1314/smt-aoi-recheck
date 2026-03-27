@@ -25,6 +25,13 @@ app.include_router(similarity.router)
 app.include_router(train.router)
 app.include_router(infer.router)
 
+# 新版 API（v2）
+from app.api.models import router as models_router
+from app.api.versions import router as versions_router
+
+app.include_router(models_router)
+app.include_router(versions_router)
+
 
 @app.on_event("startup")
 async def startup():
