@@ -11,7 +11,7 @@ class Settings(BaseSettings):
     data_dir: Path = Path("/data")
 
     # 数据库
-    database_url: str = "sqlite+aiosqlite:///data/metadata.db"
+    database_url: str = "sqlite+aiosqlite:////data/metadata.db"
 
     # 模型配置
     default_model: str = "yolov8n-cls.pt"
