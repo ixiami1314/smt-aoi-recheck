@@ -7,8 +7,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sklearn.cluster import DBSCAN
 
-from app.models.db_models import ModelPrototype, ImageRecordNew, Model
-from app.core.feature_extractor import get_extractor
+from app.models.db_models import ModelPrototype, ImageRecordNew, Model, ModelVersion
+from app.core.feature_extractor import get_extractor, get_resnet_extractor
 from app.utils.logger import logger
 
 
@@ -30,7 +30,7 @@ class PrototypeService:
         Args:
             model_id: 模型ID
             batch_ids: 批次ID列表
-            params: 聚类参数 (eps, min_samples, min_cluster_ratio)
+            params: 聚类参数 (eps, min_samples, min_cluster_ratio, version_id)
 
         Returns:
             训练结果统计
@@ -45,8 +45,21 @@ class PrototypeService:
         eps = params.get("eps", 0.3)
         min_samples = params.get("min_samples", 3)
         min_cluster_ratio = params.get("min_cluster_ratio", 0.05)
+        version_id = params.get("version_id")  # 指定YOLO模型版本
 
         logger.info(f"[参数] eps={eps}, min_samples={min_samples}, min_cluster_ratio={min_cluster_ratio}")
+
+        # 获取用于特征提取的YOLO模型路径
+        yolo_model_path = await self._get_yolo_model_path(model_id, version_id)
+        feature_extractor_type = "ResNet"  # 默认
+
+        if yolo_model_path:
+            logger.info(f"[YOLO模型] 使用模型: {yolo_model_path}")
+            self.extractor.load_model(yolo_model_path)
+            feature_extractor_type = "YOLO"
+        else:
+            logger.warning("[YOLO模型] 未找到训练好的YOLO模型，将使用ResNet备用方案")
+            self.extractor = get_resnet_extractor()
 
         # 1. 获取OK和NG图片
         ok_images = await self._get_images_by_label(model_id, batch_ids, "OK")
@@ -120,6 +133,51 @@ class PrototypeService:
         )
         result = await self.db.execute(stmt)
         return list(result.scalars().all())
+
+    async def _get_yolo_model_path(
+        self,
+        model_id: int,
+        version_id: Optional[int] = None,
+    ) -> Optional[str]:
+        """获取用于特征提取的YOLO模型路径
+
+        优先级:
+        1. 指定的version_id对应的模型
+        2. 模型的激活版本
+        3. 最新训练完成的版本
+
+        Returns:
+            模型路径，如果没有则返回None
+        """
+        # 查找版本
+        stmt = select(ModelVersion).where(
+            ModelVersion.model_id == model_id,
+            ModelVersion.status == "completed",
+            ModelVersion.file_path.isnot(None),
+        )
+
+        if version_id:
+            stmt = stmt.where(ModelVersion.id == version_id)
+        else:
+            # 优先使用激活版本
+            model_stmt = select(Model).where(Model.id == model_id)
+            model_result = await self.db.execute(model_stmt)
+            model = model_result.scalar_one_or_none()
+
+            if model and model.active_version_id:
+                stmt = stmt.where(ModelVersion.id == model.active_version_id)
+            else:
+                # 使用最新版本
+                stmt = stmt.order_by(ModelVersion.version.desc())
+
+        stmt = stmt.limit(1)
+        result = await self.db.execute(stmt)
+        version = result.scalar_one_or_none()
+
+        if version and version.file_path:
+            return version.file_path
+
+        return None
 
     async def _cluster_and_extract(
         self,
