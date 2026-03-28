@@ -35,11 +35,11 @@
               <div class="progress-item">
                 <span class="progress-label">GPU 利用率</span>
                 <el-progress
-                  :percentage="gpuInfo.utilization"
+                  :percentage="gpuInfo!.utilization"
                   :stroke-width="18"
                   :text-inside="true"
                   :color="utilizationColor"
-                  :format="() => gpuInfo.utilization + '%'"
+                  :format="() => gpuInfo!.utilization + '%'"
                 />
               </div>
             </div>
