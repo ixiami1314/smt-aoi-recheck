@@ -499,7 +499,149 @@
       </el-tab-pane>
 
       <el-tab-pane label="相似度分析" name="similarity">
-        <el-empty description="相似度分析功能开发中..." />
+        <div class="similarity-tab">
+
+          <!-- 特征提取区 -->
+          <el-card class="similarity-section">
+            <template #header>
+              <span class="section-title">特征提取</span>
+            </template>
+            <div class="extract-actions">
+              <el-button
+                type="primary"
+                :loading="extractingFeatures"
+                @click="handleExtractFeatures"
+              >
+                {{ extractingFeatures ? '提取中...' : '提取特征' }}
+              </el-button>
+            </div>
+            <div v-if="extractResult" class="extract-result">
+              <el-descriptions :column="2" border size="small">
+                <el-descriptions-item
+                  v-for="(value, key) in extractResult"
+                  :key="String(key)"
+                  :label="String(key)"
+                >
+                  {{ value }}
+                </el-descriptions-item>
+              </el-descriptions>
+            </div>
+          </el-card>
+
+          <!-- 相似搜索区 -->
+          <el-card class="similarity-section">
+            <template #header>
+              <span class="section-title">相似搜索</span>
+            </template>
+            <el-form :inline="true" class="search-form">
+              <el-form-item label="图片 ID">
+                <el-input-number
+                  v-model="searchImageId"
+                  :min="1"
+                  controls-position="right"
+                  placeholder="输入图片ID"
+                />
+              </el-form-item>
+              <el-form-item label="Top K">
+                <el-input-number
+                  v-model="searchTopK"
+                  :min="1"
+                  :max="50"
+                  controls-position="right"
+                />
+              </el-form-item>
+              <el-form-item>
+                <el-button
+                  type="primary"
+                  :loading="searching"
+                  :disabled="!searchImageId"
+                  @click="handleSearchSimilar"
+                >
+                  {{ searching ? '搜索中...' : '搜索' }}
+                </el-button>
+              </el-form-item>
+            </el-form>
+
+            <div v-if="searchResults.length > 0" class="search-results">
+              <el-row :gutter="12">
+                <el-col :span="6" v-for="item in searchResults" :key="item.image.id">
+                  <el-card class="similar-card" shadow="hover">
+                    <div class="image-placeholder">
+                      <el-icon :size="32" color="#c0c4cc"><Picture /></el-icon>
+                    </div>
+                    <div class="similar-info">
+                      <div class="similar-id">ID: {{ item.image.id }}</div>
+                      <div class="similar-filename" :title="fileName(item.image.file_path)">
+                        {{ fileName(item.image.file_path) }}
+                      </div>
+                      <el-progress
+                        :percentage="Math.round(item.similarity * 100)"
+                        :stroke-width="14"
+                        :text-inside="true"
+                        :color="similarityColor(item.similarity)"
+                      />
+                    </div>
+                  </el-card>
+                </el-col>
+              </el-row>
+            </div>
+            <el-empty
+              v-if="!searching && searchResults.length === 0"
+              description="输入图片ID并点击「搜索」查找相似图片"
+              :image-size="60"
+            />
+          </el-card>
+
+          <!-- 图片对比区 -->
+          <el-card class="similarity-section">
+            <template #header>
+              <span class="section-title">图片对比</span>
+            </template>
+            <el-form :inline="true" class="compare-form">
+              <el-form-item label="图片1 ID">
+                <el-input-number
+                  v-model="compareId1"
+                  :min="1"
+                  controls-position="right"
+                />
+              </el-form-item>
+              <el-form-item label="图片2 ID">
+                <el-input-number
+                  v-model="compareId2"
+                  :min="1"
+                  controls-position="right"
+                />
+              </el-form-item>
+              <el-form-item>
+                <el-button
+                  type="primary"
+                  :loading="comparing"
+                  :disabled="!compareId1 || !compareId2"
+                  @click="handleCompareImages"
+                >
+                  {{ comparing ? '对比中...' : '对比' }}
+                </el-button>
+              </el-form-item>
+            </el-form>
+
+            <div v-if="compareResult" class="compare-result">
+              <el-descriptions :column="3" border size="small">
+                <el-descriptions-item label="图片1 ID">
+                  {{ compareResult.image_id_1 }}
+                </el-descriptions-item>
+                <el-descriptions-item label="图片2 ID">
+                  {{ compareResult.image_id_2 }}
+                </el-descriptions-item>
+                <el-descriptions-item label="相似度">
+                  <el-tag :type="compareResult.similarity >= 0.8 ? 'success' : compareResult.similarity >= 0.5 ? 'warning' : 'danger'" size="large">
+                    {{ (compareResult.similarity * 100).toFixed(2) }}%
+                  </el-tag>
+                </el-descriptions-item>
+              </el-descriptions>
+            </div>
+          </el-card>
+
+        </div>
       </el-tab-pane>
     </el-tabs>
 
@@ -554,9 +696,10 @@ import { batchPredict, predict } from '../api/infer'
 import { getModel } from '../api/models'
 import { startTraining, getTrainStatus, stopTraining, getTrainTasks } from '../api/train'
 import { trainPrototypes, getPrototypes } from '../api/prototypes'
+import { extractFeatures, searchSimilar, compareImages } from '../api/similarity'
 import { getVersions, loadVersion, activateVersion, unloadVersion, deleteVersion } from '../api/versions'
 import { usePolling } from '../composables/usePolling'
-import type { Model, ImageRecord, ImageStats, PredictResult, TrainTask, Prototype, ModelVersion } from '../types'
+import type { Model, ImageRecord, ImageStats, PredictResult, TrainTask, Prototype, ModelVersion, SimilaritySearchResult } from '../types'
 
 const route = useRoute()
 const router = useRouter()
@@ -1196,6 +1339,82 @@ const handlePredict = async () => {
   }
 }
 
+// ========== Similarity analysis tab state ==========
+// Feature extraction
+const extractingFeatures = ref(false)
+const extractResult = ref<Record<string, unknown> | null>(null)
+
+// Similar search
+const searchImageId = ref<number | undefined>(undefined)
+const searchTopK = ref(10)
+const searching = ref(false)
+const searchResults = ref<SimilaritySearchResult[]>([])
+
+// Image comparison
+const compareId1 = ref<number | undefined>(undefined)
+const compareId2 = ref<number | undefined>(undefined)
+const comparing = ref(false)
+const compareResult = ref<{ image_id_1: number; image_id_2: number; similarity: number } | null>(null)
+
+// Similarity color helper
+const similarityColor = (similarity: number): string => {
+  if (similarity >= 0.8) return '#67c23a'
+  if (similarity >= 0.6) return '#e6a23c'
+  if (similarity >= 0.4) return '#f56c6c'
+  return '#909399'
+}
+
+// Handle extract features
+const handleExtractFeatures = async () => {
+  extractingFeatures.value = true
+  extractResult.value = null
+  try {
+    const res = await extractFeatures(modelId)
+    extractResult.value = res
+    ElMessage.success('特征提取完成')
+  } catch {
+    ElMessage.error('特征提取失败')
+  } finally {
+    extractingFeatures.value = false
+  }
+}
+
+// Handle similar search
+const handleSearchSimilar = async () => {
+  if (!searchImageId.value) {
+    ElMessage.warning('请输入图片ID')
+    return
+  }
+  searching.value = true
+  searchResults.value = []
+  try {
+    const res = await searchSimilar(searchImageId.value, searchTopK.value)
+    searchResults.value = Array.isArray(res) ? res : (res?.results || [])
+  } catch {
+    ElMessage.error('相似搜索失败')
+  } finally {
+    searching.value = false
+  }
+}
+
+// Handle image comparison
+const handleCompareImages = async () => {
+  if (!compareId1.value || !compareId2.value) {
+    ElMessage.warning('请输入两个图片ID')
+    return
+  }
+  comparing.value = true
+  compareResult.value = null
+  try {
+    const res = await compareImages(compareId1.value, compareId2.value)
+    compareResult.value = res
+  } catch {
+    ElMessage.error('图片对比失败')
+  } finally {
+    comparing.value = false
+  }
+}
+
 // Initialize
 onMounted(async () => {
   await loadModel()
@@ -1336,5 +1555,57 @@ onMounted(async () => {
 }
 .infer-form {
   max-width: 600px;
+}
+/* Similarity tab styles */
+.similarity-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-height: 300px;
+}
+.similarity-section .section-title {
+  font-size: 16px;
+  font-weight: 600;
+}
+.extract-actions {
+  margin-bottom: 12px;
+}
+.extract-result {
+  margin-top: 12px;
+}
+.search-form,
+.compare-form {
+  margin-bottom: 12px;
+}
+.search-results {
+  margin-top: 16px;
+}
+.similar-card {
+  margin-bottom: 12px;
+  cursor: default;
+  transition: transform 0.15s;
+}
+.similar-card:hover {
+  transform: translateY(-2px);
+}
+.similar-info {
+  margin-top: 8px;
+  text-align: center;
+}
+.similar-id {
+  font-size: 13px;
+  color: #606266;
+  margin-bottom: 4px;
+}
+.similar-filename {
+  font-size: 12px;
+  color: #909399;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-bottom: 8px;
+}
+.compare-result {
+  margin-top: 16px;
 }
 </style>
