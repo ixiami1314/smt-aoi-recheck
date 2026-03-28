@@ -17,6 +17,66 @@ from app.config import settings
 from app.utils.logger import logger, log_training_event
 
 
+# 数据增强相关
+AUGMENTATION_AVAILABLE = True
+try:
+    import cv2
+    import numpy as np
+
+    def augment_image(src_path: str, dst_dir: Path, base_name: str, aug_id: int):
+        """对图片进行数据增强"""
+        img = cv2.imread(src_path)
+        if img is None:
+            return
+
+        # 根据aug_id选择不同的增强方式
+        if aug_id == 0:
+            # 水平翻转
+            aug_img = cv2.flip(img, 1)
+            suffix = "flip_h"
+        elif aug_id == 1:
+            # 垂直翻转
+            aug_img = cv2.flip(img, 0)
+            suffix = "flip_v"
+        elif aug_id == 2:
+            # 旋转90度
+            aug_img = cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
+            suffix = "rot90"
+        elif aug_id == 3:
+            # 旋转180度
+            aug_img = cv2.rotate(img, cv2.ROTATE_180)
+            suffix = "rot180"
+        elif aug_id == 4:
+            # 亮度调整 +20%
+            hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+            hsv[:, :, 2] = np.clip(hsv[:, :, 2] * 1.2, 0, 255).astype(np.uint8)
+            aug_img = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+            suffix = "bright"
+        elif aug_id == 5:
+            # 亮度调整 -20%
+            hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+            hsv[:, :, 2] = np.clip(hsv[:, :, 2] * 0.8, 0, 255).astype(np.uint8)
+            aug_img = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+            suffix = "dark"
+        else:
+            # 对比度增强
+            lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+            l, a, b = cv2.split(lab)
+            clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+            l = clahe.apply(l)
+            aug_img = cv2.cvtColor(cv2.merge([l, a, b]), cv2.COLOR_LAB2BGR)
+            suffix = "contrast"
+
+        # 保存增强后的图片
+        ext = ".jpg"
+        dst_path = dst_dir / f"{base_name}_aug_{suffix}{ext}"
+        cv2.imwrite(str(dst_path), aug_img)
+
+except ImportError:
+    AUGMENTATION_AVAILABLE = False
+    logger.warning("opencv/numpy 未安装，数据增强功能不可用")
+
+
 # 尝试导入 ultralytics
 ULTRALYTICS_AVAILABLE = True
 try:
@@ -193,7 +253,7 @@ class TrainService:
         batch_ids: List[str],
         model_name: str,
     ) -> Path:
-        """准备训练数据目录"""
+        """准备训练数据目录，包含类别平衡"""
         # 获取训练图片
         images = await self.data_service.get_training_images(model_id, batch_ids)
 
@@ -215,7 +275,7 @@ class TrainService:
         ok_images = [img for img in images if img.label == "OK"]
         ng_images = [img for img in images if img.label == "NG"]
 
-        logger.info(f"训练数据: OK={len(ok_images)}, NG={len(ng_images)}")
+        logger.info(f"原始数据: OK={len(ok_images)}, NG={len(ng_images)}")
 
         # 划分训练/验证集
         random.shuffle(ok_images)
@@ -223,18 +283,88 @@ class TrainService:
 
         val_ratio = 0.2
         val_ok_count = int(len(ok_images) * val_ratio)
-        val_ng_count = int(len(ng_images) * val_ratio)
+        val_ng_count = max(1, int(len(ng_images) * val_ratio))
 
-        # 复制文件
+        # 复制OK图片
         for img in ok_images[:val_ok_count]:
             shutil.copy(img.file_path, val_ok_dir / Path(img.file_path).name)
         for img in ok_images[val_ok_count:]:
             shutil.copy(img.file_path, train_ok_dir / Path(img.file_path).name)
+
+        # 复制NG图片并过采样（数据增强）
+        try:
+            import cv2
+            import numpy as np
+            AUGMENTATION_AVAILABLE = True
+        except ImportError:
+            AUGMENTATION_AVAILABLE = False
+            logger.warning("opencv未安装，跳过数据增强")
+
+        # 增强配置：旋转、翻转、亮度调整
+        def augment_image(img_path: str, save_dir: Path, base_name: str, aug_id: int):
+            """对图片进行数据增强"""
+            if not AUGMENTATION_AVAILABLE:
+                return
+
+            img = cv2.imread(img_path)
+            if img is None:
+                return
+
+            augmentations = [
+                # 水平翻转
+                lambda x: cv2.flip(x, 1),
+                # 垂直翻转
+                lambda x: cv2.flip(x, 0),
+                # 旋转90度
+                lambda x: cv2.rotate(x, cv2.ROTATE_90_CLOCKWISE),
+                # 旋转180度
+                lambda x: cv2.rotate(x, cv2.ROTATE_180),
+                # 旋转270度
+                lambda x: cv2.rotate(x, cv2.ROTATE_90_COUNTERCLOCKWISE),
+                # 亮度+20%
+                lambda x: cv2.convertScaleAbs(x, alpha=1.2, beta=0),
+                # 亮度-20%
+                lambda x: cv2.convertScaleAbs(x, alpha=0.8, beta=0),
+            ]
+
+            if aug_id < len(augmentations):
+                aug_img = augmentations[aug_id](img)
+                aug_name = f"{base_name}_aug{aug_id}.jpg"
+                cv2.imwrite(str(save_dir / aug_name), aug_img)
+
+        # 计算需要过采样的倍数（目标：OK:NG ≈ 2:1）
+        ok_train_count = len(ok_images) - val_ok_count
+        ng_train_count = len(ng_images) - val_ng_count
+
+        if ng_train_count > 0 and ok_train_count > ng_train_count:
+            oversample_ratio = min(5, (ok_train_count // ng_train_count) + 1)
+        else:
+            oversample_ratio = 1
+
+        logger.info(f"NG过采样倍数: {oversample_ratio}x (目标平衡OK:NG≈2:1)")
+
+        # 复制NG验证集
         for img in ng_images[:val_ng_count]:
             shutil.copy(img.file_path, val_ng_dir / Path(img.file_path).name)
-        for img in ng_images[val_ng_count:]:
+
+        # 复制并增强NG训练集
+        ng_train_images = ng_images[val_ng_count:]
+        for idx, img in enumerate(ng_train_images):
+            base_name = Path(img.file_path).stem
+            ext = Path(img.file_path).suffix
+
+            # 原图
             shutil.copy(img.file_path, train_ng_dir / Path(img.file_path).name)
 
+            # 数据增强生成多个变体
+            if AUGMENTATION_AVAILABLE:
+                for aug_id in range(min(oversample_ratio - 1, 7)):
+                    augment_image(img.file_path, train_ng_dir, base_name, aug_id)
+
+        # 统计最终数据量
+        final_ok = len(ok_images) - val_ok_count
+        final_ng = len(list(train_ng_dir.glob("*.jpg")))
+        logger.info(f"训练集: OK={final_ok}, NG={final_ng} (平衡后比例 {final_ok/max(1,final_ng):.1f}:1)")
         logger.info(f"数据集目录: {dataset_dir}")
         return dataset_dir
 

@@ -67,10 +67,11 @@ class InferService:
 
         # 记录日志
         log_inference_event(
-            group_type=model.type,
-            group_id=model.name,
+            model_id=model_id,
+            image=Path(image_path).name,
             prediction=result.get("prediction", "unknown"),
             confidence=result.get("confidence", 0),
+            mode="yolo",
             duration_ms=duration,
         )
 
