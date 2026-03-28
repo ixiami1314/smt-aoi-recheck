@@ -97,7 +97,86 @@
       </el-tab-pane>
 
       <el-tab-pane label="分类视图" name="classify">
-        <el-empty description="分类视图功能开发中..." />
+        <div class="classify-tab">
+          <!-- Top action bar -->
+          <div class="classify-action-bar">
+            <el-radio-group v-model="classifyMode" size="default" style="margin-right: 16px">
+              <el-radio-button value="yolo">YOLO</el-radio-button>
+              <el-radio-button value="prototype">Prototype</el-radio-button>
+            </el-radio-group>
+            <el-button
+              type="primary"
+              :loading="classifying"
+              @click="handleClassify"
+            >
+              {{ classifying ? '分类中...' : '一键分类' }}
+            </el-button>
+            <span v-if="classifyProgress" class="classify-progress">{{ classifyProgress }}</span>
+          </div>
+
+          <!-- Filter radio group -->
+          <div class="classify-filter-bar" v-if="classifyResults.size > 0">
+            <el-radio-group v-model="classifyFilter" size="default">
+              <el-radio-button value="all">全部({{ classifyStats.total }})</el-radio-button>
+              <el-radio-button value="predictOK">预测OK({{ classifyStats.predictOK }})</el-radio-button>
+              <el-radio-button value="predictNG">预测NG({{ classifyStats.predictNG }})</el-radio-button>
+              <el-radio-button value="misjudged">误判({{ classifyStats.misjudged }})</el-radio-button>
+            </el-radio-group>
+          </div>
+
+          <!-- Image grid for classify results -->
+          <div class="classify-grid" v-if="filteredClassifyResults.length > 0">
+            <el-row :gutter="12">
+              <el-col :span="4" v-for="item in filteredClassifyResults" :key="item.filePath">
+                <el-card
+                  class="classify-card"
+                  shadow="hover"
+                  :class="{ 'misjudged-card': item.isMisjudged }"
+                >
+                  <div class="image-placeholder">
+                    <el-icon :size="32" color="#c0c4cc"><Picture /></el-icon>
+                  </div>
+                  <div class="classify-info">
+                    <div class="image-filename" :title="fileName(item.filePath)">
+                      {{ fileName(item.filePath) }}
+                    </div>
+                    <div class="classify-tags">
+                      <el-tag size="small" type="info" class="label-tag">
+                        真实: {{ item.actual }}
+                      </el-tag>
+                      <el-tag
+                        size="small"
+                        :type="item.prediction === 'OK' ? 'success' : 'danger'"
+                        class="label-tag"
+                      >
+                        预测: {{ item.prediction }}
+                      </el-tag>
+                    </div>
+                    <div class="classify-confidence">
+                      置信度: {{ (item.confidence * 100).toFixed(1) }}%
+                    </div>
+                  </div>
+                </el-card>
+              </el-col>
+            </el-row>
+          </div>
+
+          <el-empty
+            v-if="!classifying && classifyResults.size === 0"
+            description="点击「一键分类」开始批量推理"
+          />
+
+          <!-- Bottom statistics bar -->
+          <div class="classify-stats-bar" v-if="classifyResults.size > 0">
+            <el-tag size="large" type="info">总计: {{ classifyStats.total }}</el-tag>
+            <el-tag size="large" type="success">预测OK: {{ classifyStats.predictOK }}</el-tag>
+            <el-tag size="large" type="danger">预测NG: {{ classifyStats.predictNG }}</el-tag>
+            <el-tag size="large" type="warning">误判: {{ classifyStats.misjudged }}</el-tag>
+            <el-tag size="large" :type="classifyStats.accuracy >= 90 ? 'success' : classifyStats.accuracy >= 70 ? 'warning' : 'danger'">
+              准确率: {{ classifyStats.accuracy.toFixed(1) }}%
+            </el-tag>
+          </div>
+        </div>
       </el-tab-pane>
 
       <el-tab-pane label="训练管理" name="train">
@@ -160,10 +239,12 @@
 import { ref, onMounted, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
+import { Picture } from '@element-plus/icons-vue'
 import ImageGrid from '../components/ImageGrid.vue'
 import { getImages, getImageStats, getBatches, importImages, updateImageLabel } from '../api/images'
+import { batchPredict } from '../api/infer'
 import { getModel } from '../api/models'
-import type { Model, ImageRecord, ImageStats } from '../types'
+import type { Model, ImageRecord, ImageStats, PredictResult } from '../types'
 
 const route = useRoute()
 const router = useRouter()
@@ -342,6 +423,135 @@ const fileName = (path: string) => {
   return parts[parts.length - 1] || path
 }
 
+// ========== Classify tab state ==========
+const classifyMode = ref<'yolo' | 'prototype'>('yolo')
+const classifying = ref(false)
+const classifyProgress = ref('')
+const classifyFilter = ref<'all' | 'predictOK' | 'predictNG' | 'misjudged'>('all')
+const classifyResults = ref<Map<string, { prediction: string; confidence: number; actual: string }>>(new Map())
+
+// All images loaded for classification (file_path -> label mapping)
+const classifyImageLabels = ref<Map<string, string>>(new Map())
+
+// Filtered classify results based on current filter
+interface ClassifyItem {
+  filePath: string
+  prediction: string
+  confidence: number
+  actual: string
+  isMisjudged: boolean
+}
+
+const filteredClassifyResults = computed<ClassifyItem[]>(() => {
+  const items: ClassifyItem[] = []
+  classifyResults.value.forEach((value, key) => {
+    const isMisjudged = value.prediction !== value.actual
+    const item: ClassifyItem = {
+      filePath: key,
+      prediction: value.prediction,
+      confidence: value.confidence,
+      actual: value.actual,
+      isMisjudged,
+    }
+    if (classifyFilter.value === 'all') {
+      items.push(item)
+    } else if (classifyFilter.value === 'predictOK' && value.prediction === 'OK') {
+      items.push(item)
+    } else if (classifyFilter.value === 'predictNG' && value.prediction === 'NG') {
+      items.push(item)
+    } else if (classifyFilter.value === 'misjudged' && isMisjudged) {
+      items.push(item)
+    }
+  })
+  return items
+})
+
+// Statistics for classify results
+const classifyStats = computed(() => {
+  let predictOK = 0
+  let predictNG = 0
+  let misjudged = 0
+  classifyResults.value.forEach((value) => {
+    if (value.prediction === 'OK') predictOK++
+    if (value.prediction === 'NG') predictNG++
+    if (value.prediction !== value.actual) misjudged++
+  })
+  const total = classifyResults.value.size
+  const accuracy = total > 0 ? ((total - misjudged) / total) * 100 : 0
+  return { total, predictOK, predictNG, misjudged, accuracy }
+})
+
+// Handle one-click classify
+const handleClassify = async () => {
+  classifying.value = true
+  classifyProgress.value = '正在加载图片列表...'
+  classifyResults.value = new Map()
+  classifyFilter.value = 'all'
+
+  try {
+    // Step 1: Load all images in batches
+    const allImages: ImageRecord[] = []
+    let skip = 0
+    const batchSize = 1000
+    let hasMore = true
+
+    while (hasMore) {
+      classifyProgress.value = `正在加载图片列表... 已加载 ${allImages.length} 张`
+      const batch = await getImages({ model_id: modelId, skip, limit: batchSize })
+      if (Array.isArray(batch) && batch.length > 0) {
+        allImages.push(...batch)
+        skip += batch.length
+        if (batch.length < batchSize) {
+          hasMore = false
+        }
+      } else {
+        hasMore = false
+      }
+    }
+
+    if (allImages.length === 0) {
+      ElMessage.warning('该模型下没有图片')
+      return
+    }
+
+    // Store labels mapping
+    classifyImageLabels.value = new Map()
+    allImages.forEach((img) => {
+      classifyImageLabels.value.set(img.file_path, img.label)
+    })
+
+    const allPaths = allImages.map((img) => img.file_path)
+
+    // Step 2: Call batch predict
+    classifyProgress.value = `正在批量推理 ${allPaths.length} 张图片...`
+    const result = await batchPredict({
+      model_id: modelId,
+      image_paths: allPaths,
+      mode: classifyMode.value,
+    }, 300000)
+
+    // Step 3: Store results
+    const newResults = new Map<string, { prediction: string; confidence: number; actual: string }>()
+    for (const r of result.results) {
+      const imagePath = r.image || ''
+      const actualLabel = classifyImageLabels.value.get(imagePath) || 'NA'
+      newResults.set(imagePath, {
+        prediction: r.prediction,
+        confidence: r.confidence,
+        actual: actualLabel,
+      })
+    }
+    classifyResults.value = newResults
+    classifyProgress.value = `推理完成: ${result.success}/${result.total} 张成功，耗时 ${(result.duration_ms / 1000).toFixed(1)}s`
+    ElMessage.success(`分类完成: ${result.success}/${result.total} 张图片推理成功`)
+  } catch {
+    ElMessage.error('批量推理失败')
+    classifyProgress.value = '推理失败'
+  } finally {
+    classifying.value = false
+  }
+}
+
 // Initialize
 onMounted(async () => {
   await loadModel()
@@ -384,5 +594,59 @@ onMounted(async () => {
   justify-content: center;
   margin-top: 16px;
   padding-bottom: 12px;
+}
+/* Classify tab styles */
+.classify-tab {
+  min-height: 300px;
+}
+.classify-action-bar {
+  display: flex;
+  align-items: center;
+  margin-bottom: 16px;
+}
+.classify-progress {
+  margin-left: 16px;
+  color: #909399;
+  font-size: 14px;
+}
+.classify-filter-bar {
+  margin-bottom: 16px;
+}
+.classify-grid {
+  margin-top: 12px;
+}
+.classify-card {
+  cursor: default;
+  margin-bottom: 12px;
+  transition: transform 0.15s;
+}
+.classify-card:hover {
+  transform: translateY(-2px);
+}
+.classify-card.misjudged-card {
+  border: 2px solid #f56c6c;
+}
+.classify-info {
+  margin-top: 8px;
+  text-align: center;
+}
+.classify-tags {
+  display: flex;
+  justify-content: center;
+  gap: 4px;
+  margin-bottom: 4px;
+  flex-wrap: wrap;
+}
+.classify-confidence {
+  font-size: 12px;
+  color: #909399;
+  margin-top: 2px;
+}
+.classify-stats-bar {
+  display: flex;
+  gap: 12px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid #ebeef5;
 }
 </style>

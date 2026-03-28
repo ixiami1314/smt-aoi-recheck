@@ -8,7 +8,8 @@ export const batchPredict = (data: {
   model_id: number
   image_paths: string[]
   mode?: 'yolo' | 'prototype'
-}) => api.post<BatchPredictResponse>('/infer/batch', data).then((r) => r.data)
+}, timeout?: number) =>
+  api.post<BatchPredictResponse>('/infer/batch', data, timeout ? { timeout } : undefined).then((r) => r.data)
 
 export const getInferStatus = (modelId: number) =>
   api.get(`/infer/status/${modelId}`).then((r) => r.data)
