@@ -335,11 +335,167 @@
       </el-tab-pane>
 
       <el-tab-pane label="版本管理" name="version">
-        <el-empty description="版本管理功能开发中..." />
+        <div class="version-tab">
+          <el-table
+            :data="versions"
+            stripe
+            style="width: 100%"
+            v-loading="versionsLoading"
+            row-key="id"
+          >
+            <el-table-column type="expand">
+              <template #default="{ row }">
+                <div class="expand-content" v-if="row.metrics">
+                  <el-descriptions title="训练指标" :column="2" border size="small">
+                    <el-descriptions-item
+                      v-for="(value, key) in parseMetrics(row.metrics)"
+                      :key="key"
+                      :label="String(key)"
+                    >
+                      {{ formatMetricValue(value) }}
+                    </el-descriptions-item>
+                  </el-descriptions>
+                </div>
+                <div class="expand-content" v-else>
+                  <span style="color: #909399; font-size: 13px;">暂无训练指标数据</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column prop="version" label="版本号" width="100" />
+            <el-table-column prop="status" label="状态" width="120">
+              <template #default="{ row }">
+                <el-tag :type="versionStatusType(row.status)" size="small">
+                  {{ versionStatusLabel(row.status) }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="is_loaded" label="加载状态" width="120">
+              <template #default="{ row }">
+                <el-tag
+                  v-if="model && row.id === model.active_version_id"
+                  type="success"
+                  size="small"
+                  effect="dark"
+                >
+                  当前版本
+                </el-tag>
+                <el-tag
+                  v-else
+                  :type="row.is_loaded ? 'success' : 'info'"
+                  size="small"
+                >
+                  {{ row.is_loaded ? '已加载' : '未加载' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="trained_at" label="训练时间">
+              <template #default="{ row }">
+                {{ row.trained_at || '-' }}
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="280">
+              <template #default="{ row }">
+                <div class="version-actions">
+                  <!-- Not loaded: show Load button -->
+                  <el-button
+                    v-if="!row.is_loaded"
+                    type="primary"
+                    size="small"
+                    :loading="versionOperating === row.id"
+                    @click="handleLoadVersion(row.id)"
+                  >
+                    加载
+                  </el-button>
+                  <!-- Loaded: show Unload and Activate buttons -->
+                  <template v-if="row.is_loaded">
+                    <el-button
+                      size="small"
+                      :loading="versionOperating === row.id"
+                      @click="handleUnloadVersion(row.id)"
+                    >
+                      卸载
+                    </el-button>
+                    <el-button
+                      v-if="!(model && row.id === model.active_version_id)"
+                      type="success"
+                      size="small"
+                      :loading="versionActivating === row.id"
+                      @click="handleActivateVersion(row.id)"
+                    >
+                      激活
+                    </el-button>
+                  </template>
+                  <!-- Delete: only for non-active versions -->
+                  <el-popconfirm
+                    v-if="!(model && row.id === model.active_version_id)"
+                    title="确定要删除该版本吗？"
+                    confirm-button-text="确定"
+                    cancel-button-text="取消"
+                    @confirm="handleDeleteVersion(row.id)"
+                  >
+                    <template #reference>
+                      <el-button
+                        type="danger"
+                        size="small"
+                        :loading="versionDeleting === row.id"
+                      >
+                        删除
+                      </el-button>
+                    </template>
+                  </el-popconfirm>
+                </div>
+              </template>
+            </el-table-column>
+          </el-table>
+
+          <el-empty
+            v-if="!versionsLoading && versions.length === 0"
+            description="暂无版本，请先训练模型"
+            :image-size="60"
+          />
+        </div>
       </el-tab-pane>
 
       <el-tab-pane label="推理测试" name="infer">
-        <el-empty description="推理测试功能开发中..." />
+        <div class="infer-tab">
+          <el-form :inline="false" label-width="100px" class="infer-form">
+            <el-form-item label="图片路径">
+              <el-input
+                v-model="inferImagePath"
+                placeholder="请输入图片路径，例如: /data/resources/batch1/001_OK.jpg"
+                clearable
+              />
+            </el-form-item>
+            <el-form-item label="推理模式">
+              <el-radio-group v-model="inferMode">
+                <el-radio-button value="yolo">YOLO</el-radio-button>
+                <el-radio-button value="prototype">Prototype</el-radio-button>
+              </el-radio-group>
+            </el-form-item>
+            <el-form-item>
+              <el-button
+                type="primary"
+                :loading="inferLoading"
+                :disabled="!inferImagePath.trim()"
+                @click="handlePredict"
+              >
+                {{ inferLoading ? '推理中...' : '推理' }}
+              </el-button>
+            </el-form-item>
+          </el-form>
+
+          <PredictResultCard
+            v-if="inferResult"
+            :result="inferResult"
+            style="margin-top: 20px;"
+          />
+
+          <el-empty
+            v-if="!inferLoading && !inferResult"
+            description="输入图片路径并点击「推理」按钮进行测试"
+            :image-size="60"
+          />
+        </div>
       </el-tab-pane>
 
       <el-tab-pane label="相似度分析" name="similarity">
@@ -392,13 +548,15 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Picture } from '@element-plus/icons-vue'
 import ImageGrid from '../components/ImageGrid.vue'
+import PredictResultCard from '../components/PredictResult.vue'
 import { getImages, getImageStats, getBatches, importImages, updateImageLabel } from '../api/images'
-import { batchPredict } from '../api/infer'
+import { batchPredict, predict } from '../api/infer'
 import { getModel } from '../api/models'
 import { startTraining, getTrainStatus, stopTraining, getTrainTasks } from '../api/train'
 import { trainPrototypes, getPrototypes } from '../api/prototypes'
+import { getVersions, loadVersion, activateVersion, unloadVersion, deleteVersion } from '../api/versions'
 import { usePolling } from '../composables/usePolling'
-import type { Model, ImageRecord, ImageStats, PredictResult, TrainTask, Prototype } from '../types'
+import type { Model, ImageRecord, ImageStats, PredictResult, TrainTask, Prototype, ModelVersion } from '../types'
 
 const route = useRoute()
 const router = useRouter()
@@ -898,7 +1056,145 @@ watch(activeTab, (tab) => {
     loadYoloTasks()
     loadPrototypes()
   }
+  if (tab === 'version') {
+    loadVersionList()
+  }
 })
+
+// ========== Version management tab state ==========
+const versions = ref<ModelVersion[]>([])
+const versionsLoading = ref(false)
+const versionOperating = ref<number | null>(null)
+const versionActivating = ref<number | null>(null)
+const versionDeleting = ref<number | null>(null)
+
+const versionStatusType = (status: string) => {
+  const map: Record<string, string> = {
+    training: 'warning',
+    completed: 'success',
+    failed: 'danger',
+  }
+  return map[status] || 'info'
+}
+
+const versionStatusLabel = (status: string) => {
+  const map: Record<string, string> = {
+    training: '训练中',
+    completed: '已完成',
+    failed: '失败',
+  }
+  return map[status] || status
+}
+
+const parseMetrics = (metrics: string): Record<string, unknown> => {
+  try {
+    return JSON.parse(metrics)
+  } catch {
+    return {}
+  }
+}
+
+const formatMetricValue = (value: unknown): string => {
+  if (typeof value === 'number') {
+    return Number.isInteger(value) ? String(value) : value.toFixed(4)
+  }
+  return String(value)
+}
+
+const loadVersionList = async () => {
+  versionsLoading.value = true
+  try {
+    const res = await getVersions(modelId)
+    versions.value = Array.isArray(res) ? res : []
+  } catch {
+    ElMessage.error('获取版本列表失败')
+    versions.value = []
+  } finally {
+    versionsLoading.value = false
+  }
+}
+
+const handleLoadVersion = async (versionId: number) => {
+  versionOperating.value = versionId
+  try {
+    await loadVersion(versionId)
+    ElMessage.success('版本加载成功')
+    await Promise.all([loadVersionList(), loadModel()])
+  } catch {
+    ElMessage.error('加载版本失败')
+  } finally {
+    versionOperating.value = null
+  }
+}
+
+const handleUnloadVersion = async (versionId: number) => {
+  versionOperating.value = versionId
+  try {
+    await unloadVersion(versionId)
+    ElMessage.success('版本已卸载')
+    await Promise.all([loadVersionList(), loadModel()])
+  } catch {
+    ElMessage.error('卸载版本失败')
+  } finally {
+    versionOperating.value = null
+  }
+}
+
+const handleActivateVersion = async (versionId: number) => {
+  versionActivating.value = versionId
+  try {
+    await activateVersion(versionId)
+    ElMessage.success('版本已激活')
+    await Promise.all([loadVersionList(), loadModel()])
+  } catch {
+    ElMessage.error('激活版本失败')
+  } finally {
+    versionActivating.value = null
+  }
+}
+
+const handleDeleteVersion = async (versionId: number) => {
+  versionDeleting.value = versionId
+  try {
+    await deleteVersion(versionId)
+    ElMessage.success('版本已删除')
+    await Promise.all([loadVersionList(), loadModel()])
+  } catch {
+    ElMessage.error('删除版本失败')
+  } finally {
+    versionDeleting.value = null
+  }
+}
+
+// ========== Inference test tab state ==========
+const inferImagePath = ref('')
+const inferMode = ref<'yolo' | 'prototype'>('yolo')
+const inferLoading = ref(false)
+const inferResult = ref<PredictResult | null>(null)
+
+const handlePredict = async () => {
+  if (!inferImagePath.value.trim()) {
+    ElMessage.warning('请输入图片路径')
+    return
+  }
+  inferLoading.value = true
+  inferResult.value = null
+  try {
+    const result = await predict({
+      model_id: modelId,
+      image_path: inferImagePath.value.trim(),
+      mode: inferMode.value,
+    })
+    inferResult.value = result
+    if (result.error) {
+      ElMessage.warning('推理警告: ' + result.error)
+    }
+  } catch {
+    ElMessage.error('推理失败')
+  } finally {
+    inferLoading.value = false
+  }
+}
 
 // Initialize
 onMounted(async () => {
@@ -1021,5 +1317,24 @@ onMounted(async () => {
   margin-top: 12px;
   font-size: 14px;
   color: #606266;
+}
+/* Version tab styles */
+.version-tab {
+  min-height: 300px;
+}
+.expand-content {
+  padding: 12px 20px;
+}
+.version-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+/* Infer tab styles */
+.infer-tab {
+  min-height: 300px;
+}
+.infer-form {
+  max-width: 600px;
 }
 </style>
