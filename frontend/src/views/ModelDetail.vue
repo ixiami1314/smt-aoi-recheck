@@ -180,7 +180,158 @@
       </el-tab-pane>
 
       <el-tab-pane label="训练管理" name="train">
-        <el-empty description="训练管理功能开发中..." />
+        <div class="train-tab">
+          <!-- YOLO 训练区 -->
+          <el-card class="train-section">
+            <template #header>
+              <span class="section-title">YOLO 训练</span>
+            </template>
+
+            <!-- 配置表单 -->
+            <el-form :inline="false" label-width="120px" class="train-form">
+              <el-form-item label="训练批次">
+                <el-checkbox-group v-model="yoloForm.batch_ids">
+                  <el-checkbox
+                    v-for="b in batches"
+                    :key="b"
+                    :label="b"
+                    :value="b"
+                  />
+                </el-checkbox-group>
+              </el-form-item>
+              <el-form-item label="Epochs">
+                <el-input-number v-model="yoloForm.epochs" :min="1" :max="500" />
+              </el-form-item>
+              <el-form-item label="Batch Size">
+                <el-input-number v-model="yoloForm.batch_size" :min="4" :max="128" :step="4" />
+              </el-form-item>
+              <el-form-item>
+                <el-button
+                  type="primary"
+                  :loading="yoloStarting"
+                  :disabled="yoloForm.batch_ids.length === 0 || !!currentYoloTask"
+                  @click="handleStartYoloTraining"
+                >
+                  {{ yoloStarting ? '启动中...' : '开始训练' }}
+                </el-button>
+              </el-form-item>
+            </el-form>
+
+            <!-- 当前训练进度 -->
+            <div v-if="currentYoloTask" class="current-progress">
+              <el-divider content-position="left">当前训练进度</el-divider>
+              <el-progress
+                :percentage="currentYoloTask.progress"
+                :status="progressStatus(currentYoloTask.status)"
+                :stroke-width="20"
+                :text-inside="true"
+              />
+              <div class="progress-info">
+                <span>任务: {{ truncateId(currentYoloTask.task_id) }}</span>
+                <span>状态: {{ statusLabel(currentYoloTask.status) }}</span>
+                <el-button
+                  v-if="currentYoloTask.status === 'running' || currentYoloTask.status === 'pending'"
+                  type="danger"
+                  size="small"
+                  @click="handleStopYoloTraining"
+                >
+                  停止训练
+                </el-button>
+              </div>
+            </div>
+
+            <!-- 历史任务列表 -->
+            <el-divider content-position="left">历史任务</el-divider>
+            <el-table :data="yoloTasks" stripe style="width: 100%" v-if="yoloTasks.length > 0">
+              <el-table-column prop="task_id" label="任务ID" width="160">
+                <template #default="{ row }">
+                  <el-tooltip :content="row.task_id" placement="top">
+                    <span>{{ truncateId(row.task_id) }}</span>
+                  </el-tooltip>
+                </template>
+              </el-table-column>
+              <el-table-column prop="target_version" label="目标版本" width="100" />
+              <el-table-column prop="status" label="状态" width="100">
+                <template #default="{ row }">
+                  <el-tag :type="statusTagType(row.status)" size="small">
+                    {{ statusLabel(row.status) }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="progress" label="进度" width="100">
+                <template #default="{ row }">
+                  {{ row.progress }}%
+                </template>
+              </el-table-column>
+              <el-table-column prop="created_at" label="创建时间">
+                <template #default="{ row }">
+                  {{ row.created_at || '-' }}
+                </template>
+              </el-table-column>
+            </el-table>
+            <el-empty v-else description="暂无训练任务" :image-size="60" />
+          </el-card>
+
+          <!-- 原型训练区 -->
+          <el-card class="train-section">
+            <template #header>
+              <span class="section-title">原型训练</span>
+            </template>
+
+            <!-- 配置表单 -->
+            <el-form :inline="false" label-width="120px" class="train-form">
+              <el-form-item label="训练批次">
+                <el-checkbox-group v-model="protoForm.batch_ids">
+                  <el-checkbox
+                    v-for="b in batches"
+                    :key="b"
+                    :label="b"
+                    :value="b"
+                  />
+                </el-checkbox-group>
+              </el-form-item>
+              <el-form-item label="eps">
+                <el-input-number v-model="protoForm.params.eps" :step="0.05" :precision="2" />
+              </el-form-item>
+              <el-form-item label="min_samples">
+                <el-input-number v-model="protoForm.params.min_samples" :min="1" />
+              </el-form-item>
+              <el-form-item label="min_cluster_ratio">
+                <el-input-number v-model="protoForm.params.min_cluster_ratio" :step="0.01" :precision="2" :min="0" :max="1" />
+              </el-form-item>
+              <el-form-item>
+                <el-button
+                  type="primary"
+                  :loading="protoStarting"
+                  :disabled="protoForm.batch_ids.length === 0"
+                  @click="handleStartProtoTraining"
+                >
+                  {{ protoStarting ? '训练中...' : '开始原型训练' }}
+                </el-button>
+              </el-form-item>
+            </el-form>
+
+            <!-- 原型列表 -->
+            <el-divider content-position="left">原型列表</el-divider>
+            <el-table :data="prototypes" stripe style="width: 100%" v-if="prototypes.length > 0">
+              <el-table-column prop="prototype_type" label="类型" width="80">
+                <template #default="{ row }">
+                  <el-tag :type="row.prototype_type === 'OK' ? 'success' : 'danger'" size="small">
+                    {{ row.prototype_type }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="cluster_id" label="集群ID" width="100" />
+              <el-table-column prop="sample_count" label="样本数" width="100" />
+              <el-table-column prop="source_batches" label="来源批次">
+                <template #default="{ row }">
+                  {{ (row.source_batches || []).join(', ') }}
+                </template>
+              </el-table-column>
+            </el-table>
+            <el-empty v-else description="暂无原型数据，请先训练" :image-size="60" />
+          </el-card>
+        </div>
       </el-tab-pane>
 
       <el-tab-pane label="版本管理" name="version">
@@ -236,7 +387,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue'
+import { ref, onMounted, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Picture } from '@element-plus/icons-vue'
@@ -244,7 +395,10 @@ import ImageGrid from '../components/ImageGrid.vue'
 import { getImages, getImageStats, getBatches, importImages, updateImageLabel } from '../api/images'
 import { batchPredict } from '../api/infer'
 import { getModel } from '../api/models'
-import type { Model, ImageRecord, ImageStats, PredictResult } from '../types'
+import { startTraining, getTrainStatus, stopTraining, getTrainTasks } from '../api/train'
+import { trainPrototypes, getPrototypes } from '../api/prototypes'
+import { usePolling } from '../composables/usePolling'
+import type { Model, ImageRecord, ImageStats, PredictResult, TrainTask, Prototype } from '../types'
 
 const route = useRoute()
 const router = useRouter()
@@ -552,6 +706,200 @@ const handleClassify = async () => {
   }
 }
 
+// ========== Train tab state ==========
+// YOLO training
+const yoloForm = ref({
+  batch_ids: [] as string[],
+  epochs: 50,
+  batch_size: 32,
+})
+const yoloStarting = ref(false)
+const currentYoloTask = ref<TrainTask | null>(null)
+const yoloTasks = ref<TrainTask[]>([])
+
+// Prototype training
+const protoForm = ref({
+  batch_ids: [] as string[],
+  params: {
+    eps: 0.3,
+    min_samples: 3,
+    min_cluster_ratio: 0.05,
+  },
+})
+const protoStarting = ref(false)
+const prototypes = ref<Prototype[]>([])
+
+// Polling for YOLO training status
+const pollTrainStatus = async () => {
+  if (!currentYoloTask.value) return
+  try {
+    const task = await getTrainStatus(currentYoloTask.value.task_id)
+    currentYoloTask.value = task
+    if (task.status === 'completed' || task.status === 'failed' || task.status === 'stopped') {
+      yoloPolling.stop()
+      await loadYoloTasks()
+      if (task.status === 'completed') {
+        ElMessage.success('YOLO 训练完成')
+      } else if (task.status === 'failed') {
+        ElMessage.error('YOLO 训练失败: ' + (task.error_message || '未知错误'))
+      }
+    }
+  } catch {
+    yoloPolling.stop()
+  }
+}
+const yoloPolling = usePolling(pollTrainStatus, 3000)
+
+// Start YOLO training
+const handleStartYoloTraining = async () => {
+  if (yoloForm.value.batch_ids.length === 0) {
+    ElMessage.warning('请选择至少一个训练批次')
+    return
+  }
+  yoloStarting.value = true
+  try {
+    const res = await startTraining({
+      model_id: modelId,
+      batch_ids: yoloForm.value.batch_ids,
+      epochs: yoloForm.value.epochs,
+      batch_size: yoloForm.value.batch_size,
+    })
+    ElMessage.success('训练任务已启动')
+    // Start polling
+    currentYoloTask.value = {
+      task_id: res.task_id,
+      model_id: modelId,
+      target_version: 0,
+      status: 'pending',
+      progress: 0,
+      error_message: null,
+      created_at: new Date().toISOString(),
+      started_at: null,
+      completed_at: null,
+    }
+    yoloPolling.start()
+    await loadYoloTasks()
+  } catch {
+    ElMessage.error('启动训练失败')
+  } finally {
+    yoloStarting.value = false
+  }
+}
+
+// Stop YOLO training
+const handleStopYoloTraining = async () => {
+  if (!currentYoloTask.value) return
+  try {
+    await stopTraining(currentYoloTask.value.task_id)
+    ElMessage.success('已发送停止训练请求')
+    yoloPolling.stop()
+    await loadYoloTasks()
+  } catch {
+    ElMessage.error('停止训练失败')
+  }
+}
+
+// Load YOLO training tasks
+const loadYoloTasks = async () => {
+  try {
+    const tasks = await getTrainTasks({ model_id: modelId })
+    yoloTasks.value = tasks || []
+    // Check if there's a running task
+    const runningTask = yoloTasks.value.find(
+      (t) => t.status === 'running' || t.status === 'pending'
+    )
+    if (runningTask) {
+      currentYoloTask.value = runningTask
+      if (!yoloPolling.polling.value) {
+        yoloPolling.start()
+      }
+    }
+  } catch {
+    // silently ignore
+  }
+}
+
+// Start prototype training
+const handleStartProtoTraining = async () => {
+  if (protoForm.value.batch_ids.length === 0) {
+    ElMessage.warning('请选择至少一个训练批次')
+    return
+  }
+  protoStarting.value = true
+  try {
+    await trainPrototypes({
+      model_id: modelId,
+      batch_ids: protoForm.value.batch_ids,
+      params: {
+        eps: protoForm.value.params.eps,
+        min_samples: protoForm.value.params.min_samples,
+        min_cluster_ratio: protoForm.value.params.min_cluster_ratio,
+      },
+    })
+    ElMessage.success('原型训练完成')
+    await loadPrototypes()
+  } catch {
+    ElMessage.error('原型训练失败')
+  } finally {
+    protoStarting.value = false
+  }
+}
+
+// Load prototypes
+const loadPrototypes = async () => {
+  try {
+    const res = await getPrototypes(modelId)
+    prototypes.value = Array.isArray(res) ? res : (res?.prototypes || [])
+  } catch {
+    prototypes.value = []
+  }
+}
+
+// Helper: truncate task ID
+const truncateId = (id: string) => {
+  if (!id) return ''
+  return id.length > 12 ? id.substring(0, 12) + '...' : id
+}
+
+// Helper: status label
+const statusLabel = (status: string) => {
+  const map: Record<string, string> = {
+    pending: '等待中',
+    running: '训练中',
+    completed: '已完成',
+    failed: '失败',
+    stopped: '已停止',
+  }
+  return map[status] || status
+}
+
+// Helper: status tag type
+const statusTagType = (status: string) => {
+  const map: Record<string, string> = {
+    pending: 'info',
+    running: 'warning',
+    completed: 'success',
+    failed: 'danger',
+    stopped: 'info',
+  }
+  return map[status] || 'info'
+}
+
+// Helper: progress bar status
+const progressStatus = (status: string): '' | 'success' | 'warning' | 'exception' => {
+  if (status === 'completed') return 'success'
+  if (status === 'failed') return 'exception'
+  return ''
+}
+
+// Watch tab change to load train data
+watch(activeTab, (tab) => {
+  if (tab === 'train') {
+    loadYoloTasks()
+    loadPrototypes()
+  }
+})
+
 // Initialize
 onMounted(async () => {
   await loadModel()
@@ -648,5 +996,30 @@ onMounted(async () => {
   margin-top: 20px;
   padding-top: 16px;
   border-top: 1px solid #ebeef5;
+}
+/* Train tab styles */
+.train-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-height: 300px;
+}
+.train-section .section-title {
+  font-size: 16px;
+  font-weight: 600;
+}
+.train-form {
+  max-width: 600px;
+}
+.current-progress {
+  margin-top: 12px;
+}
+.progress-info {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 12px;
+  font-size: 14px;
+  color: #606266;
 }
 </style>
