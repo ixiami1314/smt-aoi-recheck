@@ -74,30 +74,50 @@ async def health_check():
 
 @app.get("/api/system/gpu")
 async def gpu_status():
-    """GPU状态"""
+    """GPU 状态"""
     try:
         import torch
+        if not torch.cuda.is_available():
+            return {"cuda_available": False}
+
+        total_mem = torch.cuda.get_device_properties(0).total_mem
+        used_mem = torch.cuda.memory_allocated(0)
         return {
-            "cuda_available": torch.cuda.is_available(),
-            "device_count": torch.cuda.device_count() if torch.cuda.is_available() else 0,
-            "device_name": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
+            "cuda_available": True,
+            "device_count": torch.cuda.device_count(),
+            "device_name": torch.cuda.get_device_name(0),
+            "total_memory_mb": round(total_mem / 1024 / 1024),
+            "used_memory_mb": round(used_mem / 1024 / 1024),
+            "memory_usage_pct": round(used_mem / total_mem * 100, 1) if total_mem > 0 else 0,
         }
     except ImportError:
-        return {
-            "cuda_available": False,
-            "device_count": 0,
-            "device_name": None,
-            "error": "torch not installed",
-        }
+        return {"cuda_available": False, "error": "torch not installed"}
 
 
 @app.get("/api/system/info")
 async def system_info():
     """系统信息"""
     import platform
+    import shutil
+
+    disk = shutil.disk_usage(str(settings.data_dir))
+    from app.core.classifier import get_model_manager
+
     return {
+        "app_version": "0.3.0",
         "python_version": platform.python_version(),
         "platform": platform.platform(),
-        "app_version": "0.3.0",
         "data_dir": str(settings.data_dir),
+        "disk_total_gb": round(disk.total / 1024**3, 1),
+        "disk_used_gb": round(disk.used / 1024**3, 1),
+        "disk_usage_pct": round(disk.used / disk.total * 100, 1),
+        "loaded_models": len(get_model_manager().list_loaded()),
+        "auth_enabled": settings.auth_enabled,
     }
+
+
+@app.get("/api/system/metrics")
+async def get_metrics():
+    """推理指标"""
+    from app.middleware.metrics import inference_metrics
+    return inference_metrics.get_metrics()

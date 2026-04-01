@@ -9,6 +9,7 @@ from app.models.db_models import Model, ModelVersion, ImageRecordNew
 from app.core.classifier import get_model_manager
 from app.config import settings
 from app.utils.logger import logger, log_inference_event
+from app.middleware.metrics import inference_metrics
 
 
 class InferService:
@@ -72,6 +73,9 @@ class InferService:
             mode=engine_type,
             duration_ms=duration,
         )
+
+        # 记录推理指标
+        inference_metrics.record_inference(duration, success=True)
 
         return result
 
