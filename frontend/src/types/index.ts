@@ -3,13 +3,20 @@ export interface Model {
   id: number
   name: string
   type: 'point' | 'part'
+  model_type: string // "classification" | "detection"
+  classes?: string[]
+  description?: string
   active_version_id: number | null
   created_at: string
+  updated_at?: string
 }
 
 export interface ModelCreate {
   name: string
   type: 'point' | 'part'
+  model_type?: string // "classification" | "detection", default "classification"
+  classes?: string[]
+  description?: string
 }
 
 // 版本
@@ -19,10 +26,35 @@ export interface ModelVersion {
   version: number
   status: 'training' | 'completed' | 'failed'
   file_path: string | null
-  metrics: string | null
+  metrics: Record<string, unknown> | null
   is_loaded: boolean
   trained_at: string | null
   created_at: string
+}
+
+// 特征分布
+export interface ClusterMetric {
+  type: 'OK' | 'NG'
+  cluster_id: number
+  sample_count: number
+  compactness: number
+  avg_intra_similarity: number
+}
+
+export interface DistributionData {
+  health_score: number
+  silhouette_score: number
+  ok_compactness: number
+  total_samples: number
+  ok_count: number
+  ng_count: number
+  ok_cluster_count?: number
+  ng_cluster_count?: number
+  cluster_metrics?: ClusterMetric[]
+  tsne_x: number[]
+  tsne_y: number[]
+  tsne_labels: string[]
+  tsne_clusters?: string[]
 }
 
 // 图片
@@ -32,6 +64,7 @@ export interface ImageRecord {
   file_path: string
   label: 'OK' | 'NG' | 'NA'
   batch_id: string
+  is_deleted?: boolean
   created_at: string
 }
 
@@ -122,6 +155,9 @@ export interface Prototype {
   sample_count: number
   representative_image_id: number | null
   source_batches: string[]
+  compactness?: number
+  avg_intra_similarity?: number
+  spread?: number
 }
 
 // 系统
@@ -138,4 +174,38 @@ export interface SystemInfo {
   torch_version: string
   cuda_available: boolean
   gpu_count: number
+}
+
+// 自动分类
+export interface AutoClassifyCategory {
+  id: number
+  name: string
+  sample_count: number
+  ok_count: number
+  ng_count: number
+  representative_images: string[]
+  compactness: number
+  avg_intra_similarity: number
+}
+
+export interface AutoClassifyImage {
+  path: string
+  filename: string
+  category_id: number
+  label: 'OK' | 'NG'
+  confidence: number
+  distance_to_centroid: number
+}
+
+export interface AutoClassifyResult {
+  task_id: string
+  total_images: number
+  total_categories: number
+  categories: AutoClassifyCategory[]
+  images: AutoClassifyImage[]
+  tsne_x: number[]
+  tsne_y: number[]
+  tsne_categories: number[]
+  tsne_labels: string[]
+  duration_ms: number
 }
