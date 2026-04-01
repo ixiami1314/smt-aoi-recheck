@@ -1,11 +1,13 @@
 import json
 from typing import Optional, List, Dict, Any
 
+from pathlib import Path
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 import numpy as np
 
-from app.models.db_models import ImageRecordNew, Model
+from app.models.db_models import ImageRecordNew, Model, ModelVersion
 from app.core.feature_extractor import get_extractor
 from app.config import settings
 from app.utils.logger import logger
@@ -16,7 +18,22 @@ class SimilarityService:
 
     def __init__(self, db: AsyncSession):
         self.db = db
-        self.extractor = get_extractor()
+
+    async def _get_yolo_model_path(self, model_id: int) -> Optional[str]:
+        """获取模型激活版本的YOLO模型文件路径"""
+        stmt = select(Model).where(Model.id == model_id)
+        result = await self.db.execute(stmt)
+        model = result.scalar_one_or_none()
+        if not model or not model.active_version_id:
+            return None
+
+        stmt = select(ModelVersion).where(ModelVersion.id == model.active_version_id)
+        result = await self.db.execute(stmt)
+        version = result.scalar_one_or_none()
+        if not version or not version.file_path:
+            return None
+
+        return version.file_path
 
     async def extract_features(self, model_id: int) -> Dict[str, Any]:
         """提取模型下所有图片的特征"""
@@ -39,12 +56,19 @@ class SimilarityService:
         if not images:
             return {"model_id": model_id, "extracted": 0, "message": "所有图片已有特征"}
 
+        # 获取YOLO模型路径
+        yolo_model_path = await self._get_yolo_model_path(model_id)
+        extractor = get_extractor(yolo_model_path)
+
+        if not extractor or extractor.model is None:
+            return {"model_id": model_id, "extracted": 0, "message": "未找到可用的YOLO模型"}
+
         extracted = 0
         errors = []
 
         for img in images:
             try:
-                features = self.extractor.extract(img.file_path)
+                features = extractor.extract(img.file_path)
                 img.feature_vector = json.dumps(features)
                 extracted += 1
             except Exception as e:
@@ -71,7 +95,9 @@ class SimilarityService:
 
         if not query_image.feature_vector:
             # 提取特征
-            features = self.extractor.extract(query_image.file_path)
+            yolo_model_path = await self._get_yolo_model_path(query_image.model_id)
+            extractor = get_extractor(yolo_model_path)
+            features = extractor.extract(query_image.file_path)
             query_image.feature_vector = json.dumps(features)
             await self.db.commit()
 
@@ -132,13 +158,17 @@ class SimilarityService:
         if not image2:
             raise ValueError(f"图片不存在: {image_id_2}")
 
+        # 获取YOLO提取器
+        yolo_model_path = await self._get_yolo_model_path(image1.model_id)
+        extractor = get_extractor(yolo_model_path)
+
         # 提取特征
         if not image1.feature_vector:
-            features = self.extractor.extract(image1.file_path)
+            features = extractor.extract(image1.file_path)
             image1.feature_vector = json.dumps(features)
 
         if not image2.feature_vector:
-            features = self.extractor.extract(image2.file_path)
+            features = extractor.extract(image2.file_path)
             image2.feature_vector = json.dumps(features)
 
         await self.db.commit()

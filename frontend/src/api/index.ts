@@ -9,7 +9,9 @@ const api = axios.create({
 api.interceptors.response.use(
   (res) => res,
   (err) => {
-    const msg = err.response?.data?.detail || err.message || '请求失败'
+    // 兼容新旧错误格式：新格式 {"error": {"message": "..."}} 或旧格式 {"detail": "..."}
+    const data = err.response?.data
+    const msg = data?.error?.message || data?.detail || err.message || '请求失败'
     ElMessage.error(msg)
     return Promise.reject(err)
   }

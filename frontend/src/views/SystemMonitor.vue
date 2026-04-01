@@ -3,10 +3,10 @@
     <el-row :gutter="20">
       <!-- GPU 状态卡片 -->
       <el-col :span="8">
-        <el-card shadow="hover">
+        <el-card shadow="hover" class="glow-card">
           <template #header>
             <div class="card-header">
-              <el-icon><Monitor /></el-icon>
+              <el-icon class="card-icon cyan"><Monitor /></el-icon>
               <span>GPU 状态</span>
             </div>
           </template>
@@ -47,10 +47,10 @@
 
       <!-- 系统信息卡片 -->
       <el-col :span="8">
-        <el-card shadow="hover">
+        <el-card shadow="hover" class="glow-card">
           <template #header>
             <div class="card-header">
-              <el-icon><InfoFilled /></el-icon>
+              <el-icon class="card-icon green"><InfoFilled /></el-icon>
               <span>系统信息</span>
             </div>
           </template>
@@ -80,10 +80,10 @@
 
       <!-- 服务健康状态卡片 -->
       <el-col :span="8">
-        <el-card shadow="hover">
+        <el-card shadow="hover" class="glow-card">
           <template #header>
             <div class="card-header">
-              <el-icon><CircleCheck /></el-icon>
+              <el-icon class="card-icon green"><CircleCheck /></el-icon>
               <span>服务健康状态</span>
             </div>
           </template>
@@ -135,9 +135,9 @@ const formatHealth = computed(() => {
 })
 
 function progressColor(percent: number): string {
-  if (percent < 60) return '#67c23a'
-  if (percent < 85) return '#e6a23c'
-  return '#f56c6c'
+  if (percent < 60) return '#67C23A'
+  if (percent < 85) return '#E6A23C'
+  return '#F56C6C'
 }
 
 onMounted(async () => {
@@ -183,12 +183,30 @@ onMounted(async () => {
   padding: 20px;
 }
 
+.glow-card {
+  transition: box-shadow 0.3s ease;
+}
+.glow-card:hover {
+  box-shadow: 0 0 15px rgba(0, 212, 255, 0.08);
+}
+
 .card-header {
   display: flex;
   align-items: center;
   gap: 8px;
   font-size: 16px;
   font-weight: 600;
+  color: #303133;
+}
+
+.card-icon {
+  font-size: 18px;
+}
+.card-icon.cyan {
+  color: #1b2a4a;
+}
+.card-icon.green {
+  color: #67C23A;
 }
 
 .progress-row {
@@ -199,7 +217,7 @@ onMounted(async () => {
   display: block;
   margin-bottom: 6px;
   font-size: 13px;
-  color: #606266;
+  color: #909399;
 }
 
 .health-json {
@@ -207,6 +225,6 @@ onMounted(async () => {
   font-size: 12px;
   white-space: pre-wrap;
   word-break: break-all;
-  color: #606266;
+  color: #909399;
 }
 </style>

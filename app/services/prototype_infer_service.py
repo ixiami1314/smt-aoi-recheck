@@ -5,7 +5,7 @@ from typing import Optional, List, Dict, Any, Tuple
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.db_models import ModelPrototype, Model
+from app.models.db_models import ModelPrototype, Model, ModelVersion
 from app.core.feature_extractor import get_extractor
 from app.utils.logger import logger
 
@@ -15,7 +15,6 @@ class PrototypeInferService:
 
     def __init__(self, db: AsyncSession):
         self.db = db
-        self.extractor = get_extractor()
 
         # 原型缓存 {model_id: {"ok": [...], "ng": [...]}}
         self._cache: Dict[int, Dict[str, List[np.ndarray]]] = {}
@@ -44,8 +43,12 @@ class PrototypeInferService:
         if not ok_protos:
             raise ValueError(f"模型 {model_id} 没有OK原型，请先训练原型")
 
-        # 2. 提取待测图特征
-        test_feature = self.extractor.extract(image_path)
+        # 2. 获取YOLO模型路径并初始化特征提取器
+        yolo_model_path = await self._get_yolo_model_path(model_id)
+        extractor = get_extractor(yolo_model_path)
+
+        # 3. 提取待测图特征
+        test_feature = extractor.extract(image_path)
 
         # 3. 根据有无NG原型，采用不同策略
         if ng_protos:
@@ -61,8 +64,8 @@ class PrototypeInferService:
     def _predict_with_ng(
         self,
         test_feature: np.ndarray,
-        ok_protos: List[np.ndarray],
-        ng_protos: List[np.ndarray],
+        ok_protos: List[Dict],
+        ng_protos: List[Dict],
         ok_threshold: float,
         ng_threshold: float,
     ) -> Dict[str, Any]:
@@ -86,6 +89,9 @@ class PrototypeInferService:
                 "confidence": ng_match["similarity"],
                 "matched_type": "NG",
                 "matched_cluster": ng_match["cluster_idx"],
+                "matched_cluster_id": ng_match["cluster_idx"],
+                "cluster_size": ng_match.get("cluster_size"),
+                "cluster_confidence": ng_match.get("cluster_confidence"),
                 "reason": "matched_ng_prototype",
                 "ok_similarity": None,
                 "ng_similarity": ng_match["similarity"],
@@ -102,6 +108,9 @@ class PrototypeInferService:
                 "confidence": ok_match["similarity"],
                 "matched_type": "OK",
                 "matched_cluster": ok_match["cluster_idx"],
+                "matched_cluster_id": ok_match["cluster_idx"],
+                "cluster_size": ok_match.get("cluster_size"),
+                "cluster_confidence": ok_match.get("cluster_confidence"),
                 "reason": "matched_ok_prototype",
                 "ok_similarity": ok_match["similarity"],
                 "ng_similarity": ng_match["similarity"],
@@ -122,7 +131,7 @@ class PrototypeInferService:
     def _predict_ok_only(
         self,
         test_feature: np.ndarray,
-        ok_protos: List[np.ndarray],
+        ok_protos: List[Dict],
         ok_threshold: float,
     ) -> Dict[str, Any]:
         """只有OK原型时的推理逻辑
@@ -142,6 +151,9 @@ class PrototypeInferService:
                 "confidence": ok_match["similarity"],
                 "matched_type": "OK",
                 "matched_cluster": ok_match["cluster_idx"],
+                "matched_cluster_id": ok_match["cluster_idx"],
+                "cluster_size": ok_match.get("cluster_size"),
+                "cluster_confidence": ok_match.get("cluster_confidence"),
                 "reason": "matched_ok_prototype",
                 "ok_similarity": ok_match["similarity"],
                 "ng_similarity": None,
@@ -154,6 +166,9 @@ class PrototypeInferService:
             "confidence": 1 - ok_match["similarity"],
             "matched_type": None,
             "matched_cluster": None,
+            "matched_cluster_id": None,
+            "cluster_size": None,
+            "cluster_confidence": None,
             "reason": "no_ok_match",
             "ok_similarity": ok_match["similarity"],
             "ng_similarity": None,
@@ -162,20 +177,32 @@ class PrototypeInferService:
     def _find_best_match(
         self,
         feature: np.ndarray,
-        prototypes: List[np.ndarray],
+        prototypes: List[Dict],
     ) -> Dict[str, Any]:
         """找最佳匹配"""
         if not prototypes:
             return {"cluster_idx": -1, "similarity": 0.0}
 
         similarities = [
-            self._cosine_similarity(feature, proto)
+            self._cosine_similarity(feature, proto["feature"])
             for proto in prototypes
         ]
         best_idx = int(np.argmax(similarities))
+        best_proto = prototypes[best_idx]
+
+        # cluster_confidence: 样本在子簇中的典型程度
+        # = similarity / avg_intra_similarity (归一化到合理范围)
+        proto_metrics = best_proto.get("metrics", {})
+        avg_intra_sim = proto_metrics.get("avg_intra_similarity", 0.0)
+        cluster_confidence = None
+        if avg_intra_sim > 0:
+            cluster_confidence = round(min(float(similarities[best_idx]) / avg_intra_sim, 1.0), 4)
+
         return {
             "cluster_idx": best_idx,
             "similarity": float(similarities[best_idx]),
+            "cluster_size": best_proto.get("sample_count"),
+            "cluster_confidence": cluster_confidence,
         }
 
     def _cosine_similarity(self, vec1: np.ndarray, vec2: np.ndarray) -> float:
@@ -183,8 +210,8 @@ class PrototypeInferService:
         # 特征向量已L2归一化，直接点积
         return float(np.dot(vec1, vec2))
 
-    async def _load_prototypes(self, model_id: int) -> Tuple[List[np.ndarray], List[np.ndarray]]:
-        """加载原型特征（带缓存）"""
+    async def _load_prototypes(self, model_id: int) -> Tuple[List[Dict], List[Dict]]:
+        """加载原型特征（带缓存），返回带元信息的原型列表"""
         # 检查缓存
         if model_id in self._cache:
             return self._cache[model_id]["ok"], self._cache[model_id]["ng"]
@@ -198,12 +225,23 @@ class PrototypeInferService:
         ng_protos = []
 
         for p in prototypes:
-            # 反序列化特征向量
             feature = np.frombuffer(p.feature_vector, dtype=np.float32).copy()
+            proto_info = {
+                "feature": feature,
+                "cluster_id": p.cluster_id,
+                "sample_count": p.sample_count,
+            }
+            # 加载metrics
+            if p.metrics:
+                try:
+                    proto_info["metrics"] = json.loads(p.metrics)
+                except (json.JSONDecodeError, TypeError):
+                    proto_info["metrics"] = {}
+
             if p.prototype_type == "OK":
-                ok_protos.append(feature)
+                ok_protos.append(proto_info)
             else:
-                ng_protos.append(feature)
+                ng_protos.append(proto_info)
 
         # 缓存
         self._cache[model_id] = {"ok": ok_protos, "ng": ng_protos}
@@ -230,3 +268,20 @@ class PrototypeInferService:
             "ready": len(ok_protos) > 0,
             "has_ng_prototypes": len(ng_protos) > 0,
         }
+
+    async def _get_yolo_model_path(self, model_id: int) -> Optional[str]:
+        """获取模型激活版本的YOLO模型文件路径"""
+        stmt = select(Model).where(Model.id == model_id)
+        result = await self.db.execute(stmt)
+        model = result.scalar_one_or_none()
+        if not model or not model.active_version_id:
+            return None
+
+        stmt = select(ModelVersion).where(ModelVersion.id == model.active_version_id)
+        result = await self.db.execute(stmt)
+        version = result.scalar_one_or_none()
+        if not version or not version.file_path:
+            return None
+
+        return version.file_path
+

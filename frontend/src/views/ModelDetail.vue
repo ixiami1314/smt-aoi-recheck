@@ -21,7 +21,8 @@
 
     <!-- Tabs -->
     <el-tabs v-model="activeTab" class="main-tabs">
-      <el-tab-pane label="数据集" name="dataset">
+      <el-tab-pane name="dataset">
+        <template #label><el-icon style="margin-right: 4px"><Picture /></el-icon>数据集</template>
         <div class="dataset-tab">
           <!-- Stats bar -->
           <div class="stats-bar">
@@ -68,6 +69,21 @@
               <el-option label="NA" value="NA" />
             </el-select>
             <el-button
+              :type="selectMode ? 'warning' : 'default'"
+              style="margin-left: 12px"
+              @click="toggleSelectMode"
+            >
+              {{ selectMode ? '退出选择' : '批量选择' }}
+            </el-button>
+            <el-button
+              v-if="selectMode"
+              type="info"
+              size="default"
+              @click="toggleSelectAll"
+            >
+              {{ isAllSelected ? '取消全选' : '全选本页' }}
+            </el-button>
+            <el-button
               type="primary"
               style="margin-left: auto"
               @click="showImportDialog = true"
@@ -76,11 +92,31 @@
             </el-button>
           </div>
 
+          <!-- Batch action bar -->
+          <div class="batch-action-bar" v-if="selectMode && selectedIds.size > 0">
+            <span class="batch-info">已选中 {{ selectedIds.size }} 张图片</span>
+            <el-popconfirm
+              :title="`确定要从数据集中移除选中的 ${selectedIds.size} 张图片吗？`"
+              confirm-button-text="确定移除"
+              cancel-button-text="取消"
+              @confirm="handleBatchDelete"
+            >
+              <template #reference>
+                <el-button type="danger" :loading="batchDeleting">
+                  批量移除 ({{ selectedIds.size }})
+                </el-button>
+              </template>
+            </el-popconfirm>
+          </div>
+
           <!-- Image grid -->
           <ImageGrid
             :images="images"
             :loading="imagesLoading"
+            :select-mode="selectMode"
+            :selected-ids="selectedIds"
             @click-image="openLabelDialog"
+            @toggle-select="handleToggleSelect"
           />
 
           <!-- Pagination -->
@@ -96,7 +132,8 @@
         </div>
       </el-tab-pane>
 
-      <el-tab-pane label="分类视图" name="classify">
+      <el-tab-pane name="classify">
+        <template #label><el-icon style="margin-right: 4px"><DataAnalysis /></el-icon>分类视图</template>
         <div class="classify-tab">
           <!-- Top action bar -->
           <div class="classify-action-bar">
@@ -127,14 +164,19 @@
           <!-- Image grid for classify results -->
           <div class="classify-grid" v-if="filteredClassifyResults.length > 0">
             <el-row :gutter="12">
-              <el-col :span="4" v-for="item in filteredClassifyResults" :key="item.filePath">
+              <el-col :span="4" v-for="item in filteredClassifyResults" :key="item.imageId">
                 <el-card
                   class="classify-card"
                   shadow="hover"
                   :class="{ 'misjudged-card': item.isMisjudged }"
                 >
-                  <div class="image-placeholder">
-                    <el-icon :size="32" color="#c0c4cc"><Picture /></el-icon>
+                  <div class="image-preview">
+                    <img
+                      :src="`/api/images/${item.imageId}/file`"
+                      :alt="fileName(item.filePath)"
+                      loading="lazy"
+                      @error="(e: Event) => { const img = e.target as HTMLImageElement; img.style.display = 'none'; const p = img.parentElement; if (p) { p.classList.add('image-error'); p.innerHTML = '<span style=color:#c0c4cc;font-size:12px>加载失败</span>' } }"
+                    />
                   </div>
                   <div class="classify-info">
                     <div class="image-filename" :title="fileName(item.filePath)">
@@ -163,7 +205,7 @@
 
           <el-empty
             v-if="!classifying && classifyResults.size === 0"
-            description="点击「一键分类」开始批量推理"
+            description="点击「一键分类」对数据集进行聚类分类"
           />
 
           <!-- Bottom statistics bar -->
@@ -179,12 +221,24 @@
         </div>
       </el-tab-pane>
 
-      <el-tab-pane label="训练管理" name="train">
+      <el-tab-pane name="train">
+        <template #label><el-icon style="margin-right: 4px"><TrendCharts /></el-icon>训练管理</template>
         <div class="train-tab">
           <!-- YOLO 训练区 -->
           <el-card class="train-section">
             <template #header>
-              <span class="section-title">YOLO 训练</span>
+              <span class="section-title">
+                YOLO 训练
+                <el-tooltip placement="top" :hide-after="0">
+                  <template #content>
+                    <div style="max-width: 360px; line-height: 1.6;">
+                      <b>训练目的：</b>基于 YOLO 目标检测模型学习区分 OK/NG 样本的特征，适用于样本量充足（建议 ≥ 50 张/类）的场景。<br/><br/>
+                      <b>基本方法：</b>使用导入的标注图片作为训练集，通过迁移学习微调预训练 YOLOv8n 模型。训练自动划分训练/验证集，对 NG 样本做数据增强以缓解类别不平衡。训练完成后生成模型版本，可加载用于推理。
+                    </div>
+                  </template>
+                  <el-icon style="margin-left: 6px; color: #909399; cursor: help;"><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </span>
             </template>
 
             <!-- 配置表单 -->
@@ -275,7 +329,22 @@
           <!-- 原型训练区 -->
           <el-card class="train-section">
             <template #header>
-              <span class="section-title">原型训练</span>
+              <span class="section-title">
+                原型训练
+                <el-tooltip placement="top" :hide-after="0">
+                  <template #content>
+                    <div style="max-width: 360px; line-height: 1.6;">
+                      <b>训练目的：</b>基于特征向量的快速原型匹配方法，无需深度学习训练，适用于样本量较少或需要快速部署的场景。<br/><br/>
+                      <b>基本方法：</b>使用 YOLOv8 分类模型的骨干网络提取每张图片的高维特征向量，再通过 DBSCAN 密度聚类将同类特征分组为原型。推理时计算待检图片与各原型的余弦相似度，匹配最接近的原型决定 OK/NG。<br/><br/>
+                      <b>参数说明：</b><br/>
+                      • <b>eps</b>：聚类半径，越小则分组越细，越大则越宽松（默认 0.3）<br/>
+                      • <b>min_samples</b>：最小簇样本数，影响噪声点判定<br/>
+                      • <b>min_cluster_ratio</b>：最小簇占比，低于此比例的子簇视为异常
+                    </div>
+                  </template>
+                  <el-icon style="margin-left: 6px; color: #909399; cursor: help;"><QuestionFilled /></el-icon>
+                </el-tooltip>
+              </span>
             </template>
 
             <!-- 配置表单 -->
@@ -323,6 +392,23 @@
               </el-table-column>
               <el-table-column prop="cluster_id" label="集群ID" width="100" />
               <el-table-column prop="sample_count" label="样本数" width="100" />
+              <el-table-column prop="compactness" label="紧密度" width="100">
+                <template #default="{ row }">
+                  <span v-if="row.compactness != null">{{ row.compactness.toFixed(4) }}</span>
+                  <span v-else style="color: #c0c4cc">-</span>
+                </template>
+              </el-table-column>
+              <el-table-column prop="avg_intra_similarity" label="簇内相似度" width="140">
+                <template #default="{ row }">
+                  <el-progress
+                    v-if="row.avg_intra_similarity != null"
+                    :percentage="Math.round(row.avg_intra_similarity * 100)"
+                    :stroke-width="12"
+                    :color="row.avg_intra_similarity >= 0.8 ? '#67C23A' : row.avg_intra_similarity >= 0.5 ? '#E6A23C' : '#F56C6C'"
+                  />
+                  <span v-else style="color: #c0c4cc">-</span>
+                </template>
+              </el-table-column>
               <el-table-column prop="source_batches" label="来源批次">
                 <template #default="{ row }">
                   {{ (row.source_batches || []).join(', ') }}
@@ -334,7 +420,8 @@
         </div>
       </el-tab-pane>
 
-      <el-tab-pane label="版本管理" name="version">
+      <el-tab-pane name="version">
+        <template #label><el-icon style="margin-right: 4px"><Files /></el-icon>版本管理</template>
         <div class="version-tab">
           <el-table
             :data="versions"
@@ -345,19 +432,36 @@
           >
             <el-table-column type="expand">
               <template #default="{ row }">
-                <div class="expand-content" v-if="row.metrics">
-                  <el-descriptions title="训练指标" :column="2" border size="small">
-                    <el-descriptions-item
-                      v-for="(value, key) in parseMetrics(row.metrics)"
-                      :key="key"
-                      :label="String(key)"
+                <div class="expand-content">
+                  <!-- Training metrics (excluding distribution) -->
+                  <template v-if="row.metrics">
+                    <el-descriptions title="训练指标" :column="2" border size="small">
+                      <el-descriptions-item
+                        v-for="(value, key) in getMetricsWithoutDistribution(row)"
+                        :key="key"
+                        :label="String(key)"
+                      >
+                        {{ formatMetricValue(value) }}
+                      </el-descriptions-item>
+                    </el-descriptions>
+                  </template>
+                  <div v-else style="color: #909399; font-size: 13px;">暂无训练指标数据</div>
+
+                  <!-- Distribution chart -->
+                  <div v-if="getDistributionData(row)" style="margin-top: 16px;">
+                    <el-divider content-position="left">特征分布分析</el-divider>
+                    <DistributionChart :data="getDistributionData(row)!" />
+                  </div>
+                  <div v-else-if="row.status === 'completed'" style="margin-top: 12px;">
+                    <el-button
+                      size="small"
+                      type="primary"
+                      :loading="distributionAnalyzing === row.id"
+                      @click="handleAnalyzeDistribution(row.id)"
                     >
-                      {{ formatMetricValue(value) }}
-                    </el-descriptions-item>
-                  </el-descriptions>
-                </div>
-                <div class="expand-content" v-else>
-                  <span style="color: #909399; font-size: 13px;">暂无训练指标数据</span>
+                      {{ distributionAnalyzing === row.id ? '分析中...' : '生成特征分布分析' }}
+                    </el-button>
+                  </div>
                 </div>
               </template>
             </el-table-column>
@@ -456,7 +560,8 @@
         </div>
       </el-tab-pane>
 
-      <el-tab-pane label="推理测试" name="infer">
+      <el-tab-pane name="infer">
+        <template #label><el-icon style="margin-right: 4px"><Aim /></el-icon>推理测试</template>
         <div class="infer-tab">
           <el-form :inline="false" label-width="100px" class="infer-form">
             <el-form-item label="图片路径">
@@ -498,7 +603,8 @@
         </div>
       </el-tab-pane>
 
-      <el-tab-pane label="相似度分析" name="similarity">
+      <el-tab-pane name="similarity">
+        <template #label><el-icon style="margin-right: 4px"><Connection /></el-icon>相似度分析</template>
         <div class="similarity-tab">
 
           <!-- 特征提取区 -->
@@ -646,19 +752,44 @@
     </el-tabs>
 
     <!-- Import dialog -->
-    <el-dialog v-model="showImportDialog" title="导入图片" width="520px">
+    <el-dialog v-model="showImportDialog" title="导入图片" width="560px">
       <el-form :model="importForm" label-width="100px">
         <el-form-item label="批次ID">
           <el-input v-model="importForm.batch_id" placeholder="请输入批次ID" />
         </el-form-item>
-        <el-form-item label="图片路径列表">
-          <el-input
-            v-model="importForm.pathsText"
-            type="textarea"
-            :rows="8"
-            placeholder="每行一个图片路径，例如：&#10;/data/resources/batch1/001_OK.jpg&#10;/data/resources/batch1/002_NG.jpg&#10;&#10;系统将根据文件名中的 _OK 或 _NG 后缀自动识别标签"
-          />
+        <el-form-item label="导入方式">
+          <el-radio-group v-model="importForm.mode">
+            <el-radio-button value="directory">目录导入</el-radio-button>
+            <el-radio-button value="paths">路径列表</el-radio-button>
+          </el-radio-group>
         </el-form-item>
+        <template v-if="importForm.mode === 'directory'">
+          <el-form-item label="目录路径">
+            <el-input
+              v-model="importForm.directory"
+              placeholder="服务器上的图片目录路径，例如：/data/resources/batch1"
+            />
+          </el-form-item>
+          <el-form-item label="递归扫描">
+            <el-switch v-model="importForm.recursive" />
+            <span style="margin-left: 8px; color: #909399; font-size: 12px">
+              开启后将扫描子目录中的图片
+            </span>
+          </el-form-item>
+          <div style="color: #909399; font-size: 12px; padding: 0 0 0 100px">
+            支持 jpg/png/bmp/tif 格式，根据文件名中的 _OK 或 _NG 后缀自动识别标签
+          </div>
+        </template>
+        <template v-else>
+          <el-form-item label="图片路径列表">
+            <el-input
+              v-model="importForm.pathsText"
+              type="textarea"
+              :rows="8"
+              placeholder="每行一个图片路径，例如：&#10;/data/resources/batch1/001_OK.jpg&#10;/data/resources/batch1/002_NG.jpg&#10;&#10;系统将根据文件名中的 _OK 或 _NG 后缀自动识别标签"
+            />
+          </el-form-item>
+        </template>
       </el-form>
       <template #footer>
         <el-button @click="showImportDialog = false">取消</el-button>
@@ -667,18 +798,46 @@
     </el-dialog>
 
     <!-- Label edit dialog -->
-    <el-dialog v-model="showLabelDialog" title="修改标签" width="360px">
-      <div v-if="selectedImage" style="margin-bottom: 12px; color: #606266">
+    <el-dialog v-model="showLabelDialog" title="图片操作" width="360px">
+      <div v-if="selectedImage" style="margin-bottom: 12px; color: #909399">
         文件: {{ fileName(selectedImage.file_path) }}
       </div>
-      <el-select v-model="newLabel" style="width: 100%">
-        <el-option label="OK" value="OK" />
-        <el-option label="NG" value="NG" />
-        <el-option label="NA" value="NA" />
-      </el-select>
+      <div style="margin-bottom: 16px;">
+        <div style="margin-bottom: 8px; font-size: 14px; color: #606266;">修改标签</div>
+        <el-select v-model="newLabel" style="width: 100%">
+          <el-option label="OK" value="OK" />
+          <el-option label="NG" value="NG" />
+          <el-option label="NA" value="NA" />
+        </el-select>
+      </div>
+      <el-divider style="margin: 12px 0;" />
+      <div>
+        <div style="margin-bottom: 8px; font-size: 14px; color: #606266;">数据集操作</div>
+        <el-button
+          v-if="!selectedImage?.is_deleted"
+          type="danger"
+          plain
+          :loading="softDeleting"
+          @click="handleSoftDelete"
+        >
+          从数据集中移除
+        </el-button>
+        <el-button
+          v-else
+          type="success"
+          plain
+          :loading="softDeleting"
+          @click="handleRestore"
+        >
+          恢复到数据集
+        </el-button>
+        <div style="margin-top: 6px; font-size: 12px; color: #909399;">
+          移除后训练时将跳过此图片，原文件不会被删除
+        </div>
+      </div>
       <template #footer>
-        <el-button @click="showLabelDialog = false">取消</el-button>
-        <el-button type="primary" :loading="updatingLabel" @click="handleUpdateLabel">确定</el-button>
+        <el-button @click="showLabelDialog = false">关闭</el-button>
+        <el-button type="primary" :loading="updatingLabel" @click="handleUpdateLabel">保存标签</el-button>
       </template>
     </el-dialog>
   </div>
@@ -688,16 +847,17 @@
 import { ref, onMounted, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Picture } from '@element-plus/icons-vue'
+import { Picture, DataAnalysis, TrendCharts, Files, Aim, Connection, QuestionFilled } from '@element-plus/icons-vue'
 import ImageGrid from '../components/ImageGrid.vue'
 import PredictResultCard from '../components/PredictResult.vue'
-import { getImages, getImageStats, getBatches, importImages, updateImageLabel } from '../api/images'
-import { batchPredict, predict } from '../api/infer'
+import { getImages, getImageStats, getBatches, importImages, importFromDirectory, updateImageLabel, softDeleteImage, restoreImage, batchSoftDelete, classifyDataset } from '../api/images'
+import { predict } from '../api/infer'
 import { getModel } from '../api/models'
 import { startTraining, getTrainStatus, stopTraining, getTrainTasks } from '../api/train'
 import { trainPrototypes, getPrototypes } from '../api/prototypes'
 import { extractFeatures, searchSimilar, compareImages } from '../api/similarity'
-import { getVersions, loadVersion, activateVersion, unloadVersion, deleteVersion } from '../api/versions'
+import { getVersions, loadVersion, activateVersion, unloadVersion, deleteVersion, analyzeDistribution } from '../api/versions'
+import DistributionChart from '../components/DistributionChart.vue'
 import { usePolling } from '../composables/usePolling'
 import type { Model, ImageRecord, ImageStats, PredictResult, TrainTask, Prototype, ModelVersion, SimilaritySearchResult } from '../types'
 
@@ -732,6 +892,9 @@ const showImportDialog = ref(false)
 const importing = ref(false)
 const importForm = ref({
   batch_id: '',
+  mode: 'directory' as 'directory' | 'paths',
+  directory: '',
+  recursive: false,
   pathsText: '',
 })
 
@@ -740,6 +903,12 @@ const showLabelDialog = ref(false)
 const selectedImage = ref<ImageRecord | null>(null)
 const newLabel = ref('')
 const updatingLabel = ref(false)
+const softDeleting = ref(false)
+
+// Batch selection
+const selectMode = ref(false)
+const selectedIds = ref<Set<number>>(new Set())
+const batchDeleting = ref(false)
 
 // Load model info
 const loadModel = async () => {
@@ -784,10 +953,17 @@ const loadImages = async () => {
       skip,
       limit: pageSize,
     })
-    images.value = Array.isArray(res) ? res : []
-    // Total is approximated from stats when no server-side total is returned
-    // We use the stats total for display, though filtering may change actual count
-    total.value = stats.value.total
+    // API 返回 {total, items} 分页格式
+    if (Array.isArray(res)) {
+      images.value = res
+      total.value = stats.value.total
+    } else if (res && typeof res === 'object') {
+      images.value = (res as any).items || []
+      total.value = (res as any).total ?? stats.value.total
+    } else {
+      images.value = []
+      total.value = 0
+    }
   } catch {
     ElMessage.error('获取图片列表失败')
   } finally {
@@ -815,28 +991,45 @@ const handleImport = async () => {
     ElMessage.warning('请输入批次ID')
     return
   }
-  if (!importForm.value.pathsText.trim()) {
-    ElMessage.warning('请输入图片路径列表')
-    return
-  }
-
-  const imageData = parseImportPaths(importForm.value.pathsText)
-  if (imageData.length === 0) {
-    ElMessage.warning('未检测到有效路径')
-    return
-  }
 
   importing.value = true
   try {
-    await importImages({
-      model_id: modelId,
-      batch_id: importForm.value.batch_id.trim(),
-      images: imageData,
-    })
-    ElMessage.success(`成功导入 ${imageData.length} 张图片`)
+    if (importForm.value.mode === 'directory') {
+      // Directory mode
+      if (!importForm.value.directory.trim()) {
+        ElMessage.warning('请输入目录路径')
+        importing.value = false
+        return
+      }
+      const result = await importFromDirectory({
+        model_id: modelId,
+        batch_id: importForm.value.batch_id.trim(),
+        directory: importForm.value.directory.trim(),
+        recursive: importForm.value.recursive,
+      })
+      ElMessage.success(`扫描 ${result.scanned} 张，成功导入 ${result.imported} 张图片`)
+    } else {
+      // Paths list mode
+      if (!importForm.value.pathsText.trim()) {
+        ElMessage.warning('请输入图片路径列表')
+        importing.value = false
+        return
+      }
+      const imageData = parseImportPaths(importForm.value.pathsText)
+      if (imageData.length === 0) {
+        ElMessage.warning('未检测到有效路径')
+        importing.value = false
+        return
+      }
+      await importImages({
+        model_id: modelId,
+        batch_id: importForm.value.batch_id.trim(),
+        images: imageData,
+      })
+      ElMessage.success(`成功导入 ${imageData.length} 张图片`)
+    }
     showImportDialog.value = false
-    importForm.value = { batch_id: '', pathsText: '' }
-    // Reload dataset
+    importForm.value = { batch_id: '', mode: 'directory', directory: '', recursive: false, pathsText: '' }
     await Promise.all([loadStats(), loadBatches(), loadImages()])
   } catch {
     ElMessage.error('导入图片失败')
@@ -872,6 +1065,85 @@ const handleUpdateLabel = async () => {
   }
 }
 
+// Handle soft delete
+const handleSoftDelete = async () => {
+  if (!selectedImage.value) return
+  softDeleting.value = true
+  try {
+    await softDeleteImage(selectedImage.value.id)
+    ElMessage.success('已从数据集中移除')
+    showLabelDialog.value = false
+    await Promise.all([loadStats(), loadImages()])
+  } catch {
+    ElMessage.error('移除失败')
+  } finally {
+    softDeleting.value = false
+  }
+}
+
+// Handle restore
+const handleRestore = async () => {
+  if (!selectedImage.value) return
+  softDeleting.value = true
+  try {
+    await restoreImage(selectedImage.value.id)
+    ElMessage.success('已恢复到数据集')
+    showLabelDialog.value = false
+    await Promise.all([loadStats(), loadImages()])
+  } catch {
+    ElMessage.error('恢复失败')
+  } finally {
+    softDeleting.value = false
+  }
+}
+
+// ========== Batch selection ==========
+const isAllSelected = computed(() => {
+  return images.value.length > 0 && images.value.every((img) => selectedIds.value.has(img.id))
+})
+
+const toggleSelectMode = () => {
+  selectMode.value = !selectMode.value
+  if (!selectMode.value) {
+    selectedIds.value = new Set()
+  }
+}
+
+const toggleSelectAll = () => {
+  if (isAllSelected.value) {
+    selectedIds.value = new Set()
+  } else {
+    const newSet = new Set(selectedIds.value)
+    images.value.forEach((img) => newSet.add(img.id))
+    selectedIds.value = newSet
+  }
+}
+
+const handleToggleSelect = (imageId: number) => {
+  const newSet = new Set(selectedIds.value)
+  if (newSet.has(imageId)) {
+    newSet.delete(imageId)
+  } else {
+    newSet.add(imageId)
+  }
+  selectedIds.value = newSet
+}
+
+const handleBatchDelete = async () => {
+  if (selectedIds.value.size === 0) return
+  batchDeleting.value = true
+  try {
+    await batchSoftDelete(Array.from(selectedIds.value))
+    ElMessage.success(`已移除 ${selectedIds.value.size} 张图片`)
+    selectedIds.value = new Set()
+    await Promise.all([loadStats(), loadImages()])
+  } catch {
+    ElMessage.error('批量移除失败')
+  } finally {
+    batchDeleting.value = false
+  }
+}
+
 // Extract filename from path
 const fileName = (path: string) => {
   const parts = path.split('/')
@@ -883,13 +1155,11 @@ const classifyMode = ref<'yolo' | 'prototype'>('yolo')
 const classifying = ref(false)
 const classifyProgress = ref('')
 const classifyFilter = ref<'all' | 'predictOK' | 'predictNG' | 'misjudged'>('all')
-const classifyResults = ref<Map<string, { prediction: string; confidence: number; actual: string }>>(new Map())
-
-// All images loaded for classification (file_path -> label mapping)
-const classifyImageLabels = ref<Map<string, string>>(new Map())
+const classifyResults = ref<Map<number, { prediction: string; confidence: number; actual: string; filePath: string; isMisjudged: boolean }>>(new Map())
 
 // Filtered classify results based on current filter
 interface ClassifyItem {
+  imageId: number
   filePath: string
   prediction: string
   confidence: number
@@ -900,13 +1170,13 @@ interface ClassifyItem {
 const filteredClassifyResults = computed<ClassifyItem[]>(() => {
   const items: ClassifyItem[] = []
   classifyResults.value.forEach((value, key) => {
-    const isMisjudged = value.prediction !== value.actual
     const item: ClassifyItem = {
-      filePath: key,
+      imageId: key,
+      filePath: value.filePath,
       prediction: value.prediction,
       confidence: value.confidence,
       actual: value.actual,
-      isMisjudged,
+      isMisjudged: value.isMisjudged,
     }
     if (classifyFilter.value === 'all') {
       items.push(item)
@@ -914,7 +1184,7 @@ const filteredClassifyResults = computed<ClassifyItem[]>(() => {
       items.push(item)
     } else if (classifyFilter.value === 'predictNG' && value.prediction === 'NG') {
       items.push(item)
-    } else if (classifyFilter.value === 'misjudged' && isMisjudged) {
+    } else if (classifyFilter.value === 'misjudged' && value.isMisjudged) {
       items.push(item)
     }
   })
@@ -929,7 +1199,7 @@ const classifyStats = computed(() => {
   classifyResults.value.forEach((value) => {
     if (value.prediction === 'OK') predictOK++
     if (value.prediction === 'NG') predictNG++
-    if (value.prediction !== value.actual) misjudged++
+    if (value.isMisjudged) misjudged++
   })
   const total = classifyResults.value.size
   const accuracy = total > 0 ? ((total - misjudged) / total) * 100 : 0
@@ -939,69 +1209,31 @@ const classifyStats = computed(() => {
 // Handle one-click classify
 const handleClassify = async () => {
   classifying.value = true
-  classifyProgress.value = '正在加载图片列表...'
+  classifyProgress.value = '正在提取特征并聚类...'
   classifyResults.value = new Map()
   classifyFilter.value = 'all'
 
   try {
-    // Step 1: Load all images in batches
-    const allImages: ImageRecord[] = []
-    let skip = 0
-    const batchSize = 1000
-    let hasMore = true
+    classifyProgress.value = '正在提取特征并聚类分类...'
+    const result = await classifyDataset(modelId, classifyMode.value, 600000)
 
-    while (hasMore) {
-      classifyProgress.value = `正在加载图片列表... 已加载 ${allImages.length} 张`
-      const batch = await getImages({ model_id: modelId, skip, limit: batchSize })
-      if (Array.isArray(batch) && batch.length > 0) {
-        allImages.push(...batch)
-        skip += batch.length
-        if (batch.length < batchSize) {
-          hasMore = false
-        }
-      } else {
-        hasMore = false
-      }
-    }
-
-    if (allImages.length === 0) {
-      ElMessage.warning('该模型下没有图片')
-      return
-    }
-
-    // Store labels mapping
-    classifyImageLabels.value = new Map()
-    allImages.forEach((img) => {
-      classifyImageLabels.value.set(img.file_path, img.label)
-    })
-
-    const allPaths = allImages.map((img) => img.file_path)
-
-    // Step 2: Call batch predict
-    classifyProgress.value = `正在批量推理 ${allPaths.length} 张图片...`
-    const result = await batchPredict({
-      model_id: modelId,
-      image_paths: allPaths,
-      mode: classifyMode.value,
-    }, 300000)
-
-    // Step 3: Store results
-    const newResults = new Map<string, { prediction: string; confidence: number; actual: string }>()
+    // Store results using image_id as key
+    const newResults = new Map<number, { prediction: string; confidence: number; actual: string; filePath: string; isMisjudged: boolean }>()
     for (const r of result.results) {
-      const imagePath = r.image || ''
-      const actualLabel = classifyImageLabels.value.get(imagePath) || 'NA'
-      newResults.set(imagePath, {
+      newResults.set(r.image_id, {
         prediction: r.prediction,
         confidence: r.confidence,
-        actual: actualLabel,
+        actual: r.actual,
+        filePath: r.file_path,
+        isMisjudged: r.prediction !== r.actual,
       })
     }
     classifyResults.value = newResults
-    classifyProgress.value = `推理完成: ${result.success}/${result.total} 张成功，耗时 ${(result.duration_ms / 1000).toFixed(1)}s`
-    ElMessage.success(`分类完成: ${result.success}/${result.total} 张图片推理成功`)
+    classifyProgress.value = `分类完成: ${result.success}/${result.total} 张, 准确率 ${result.accuracy.toFixed(1)}%, 耗时 ${(result.duration_ms / 1000).toFixed(1)}s`
+    ElMessage.success(`分类完成: 准确率 ${result.accuracy.toFixed(1)}%`)
   } catch {
-    ElMessage.error('批量推理失败')
-    classifyProgress.value = '推理失败'
+    ElMessage.error('聚类分类失败')
+    classifyProgress.value = '分类失败'
   } finally {
     classifying.value = false
   }
@@ -1150,7 +1382,16 @@ const handleStartProtoTraining = async () => {
 const loadPrototypes = async () => {
   try {
     const res = await getPrototypes(modelId)
-    prototypes.value = Array.isArray(res) ? res : (res?.prototypes || [])
+    if (Array.isArray(res)) {
+      prototypes.value = res
+    } else if (res?.ok_prototypes || res?.ng_prototypes) {
+      // Combine ok and ng prototypes into a flat list
+      const okList = (res.ok_prototypes || []).map((p: any) => ({ ...p, prototype_type: 'OK' }))
+      const ngList = (res.ng_prototypes || []).map((p: any) => ({ ...p, prototype_type: 'NG' }))
+      prototypes.value = [...okList, ...ngList]
+    } else {
+      prototypes.value = res?.prototypes || []
+    }
   } catch {
     prototypes.value = []
   }
@@ -1210,6 +1451,21 @@ const versionsLoading = ref(false)
 const versionOperating = ref<number | null>(null)
 const versionActivating = ref<number | null>(null)
 const versionDeleting = ref<number | null>(null)
+const distributionAnalyzing = ref<number | null>(null)
+
+// Helper: handle distribution analysis
+const handleAnalyzeDistribution = async (versionId: number) => {
+  distributionAnalyzing.value = versionId
+  try {
+    await analyzeDistribution(versionId)
+    ElMessage.success('分布分析完成')
+    await loadVersionList()
+  } catch {
+    ElMessage.error('分布分析失败')
+  } finally {
+    distributionAnalyzing.value = null
+  }
+}
 
 const versionStatusType = (status: string) => {
   const map: Record<string, string> = {
@@ -1229,7 +1485,9 @@ const versionStatusLabel = (status: string) => {
   return map[status] || status
 }
 
-const parseMetrics = (metrics: string): Record<string, unknown> => {
+const parseMetrics = (metrics: string | Record<string, unknown> | null): Record<string, unknown> => {
+  if (!metrics) return {}
+  if (typeof metrics === 'object') return metrics
   try {
     return JSON.parse(metrics)
   } catch {
@@ -1242,6 +1500,23 @@ const formatMetricValue = (value: unknown): string => {
     return Number.isInteger(value) ? String(value) : value.toFixed(4)
   }
   return String(value)
+}
+
+// Get metrics without the distribution key (for display in descriptions)
+const getMetricsWithoutDistribution = (version: ModelVersion): Record<string, unknown> => {
+  const metrics = parseMetrics(version.metrics)
+  const { distribution, ...rest } = metrics
+  return rest
+}
+
+// Get distribution data from version metrics
+const getDistributionData = (version: ModelVersion) => {
+  const metrics = parseMetrics(version.metrics)
+  const dist = metrics.distribution
+  if (dist && typeof dist === 'object') {
+    return dist as import('../types').DistributionData
+  }
+  return null
 }
 
 const loadVersionList = async () => {
@@ -1358,9 +1633,9 @@ const compareResult = ref<{ image_id_1: number; image_id_2: number; similarity: 
 
 // Similarity color helper
 const similarityColor = (similarity: number): string => {
-  if (similarity >= 0.8) return '#67c23a'
-  if (similarity >= 0.6) return '#e6a23c'
-  if (similarity >= 0.4) return '#f56c6c'
+  if (similarity >= 0.8) return '#67C23A'
+  if (similarity >= 0.6) return '#E6A23C'
+  if (similarity >= 0.4) return '#F56C6C'
   return '#909399'
 }
 
@@ -1432,6 +1707,7 @@ onMounted(async () => {
 .model-name {
   font-size: 18px;
   font-weight: 600;
+  color: #303133;
 }
 .model-desc {
   margin-bottom: 20px;
@@ -1487,7 +1763,25 @@ onMounted(async () => {
   transform: translateY(-2px);
 }
 .classify-card.misjudged-card {
-  border: 2px solid #f56c6c;
+  border: 2px solid #F56C6C;
+  box-shadow: 0 0 8px rgba(245, 108, 108, 0.2);
+}
+.image-preview {
+  height: 100px;
+  background: #f5f7fa;
+  border-radius: 4px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.image-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.image-preview.image-error {
+  background: #fef0f0;
 }
 .classify-info {
   margin-top: 8px;
@@ -1522,6 +1816,7 @@ onMounted(async () => {
 .train-section .section-title {
   font-size: 16px;
   font-weight: 600;
+  color: #303133;
 }
 .train-form {
   max-width: 600px;
@@ -1535,7 +1830,7 @@ onMounted(async () => {
   gap: 16px;
   margin-top: 12px;
   font-size: 14px;
-  color: #606266;
+  color: #909399;
 }
 /* Version tab styles */
 .version-tab {
@@ -1566,6 +1861,7 @@ onMounted(async () => {
 .similarity-section .section-title {
   font-size: 16px;
   font-weight: 600;
+  color: #303133;
 }
 .extract-actions {
   margin-bottom: 12px;
@@ -1594,7 +1890,7 @@ onMounted(async () => {
 }
 .similar-id {
   font-size: 13px;
-  color: #606266;
+  color: #909399;
   margin-bottom: 4px;
 }
 .similar-filename {
@@ -1607,5 +1903,21 @@ onMounted(async () => {
 }
 .compare-result {
   margin-top: 16px;
+}
+/* Batch selection styles */
+.batch-action-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  margin-bottom: 12px;
+  background: #ecf5ff;
+  border: 1px solid #d9ecff;
+  border-radius: 6px;
+}
+.batch-info {
+  font-size: 14px;
+  color: #409EFF;
+  font-weight: 500;
 }
 </style>

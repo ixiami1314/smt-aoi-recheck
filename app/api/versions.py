@@ -1,10 +1,12 @@
 from typing import List
+import json
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.database import get_db
 from app.services.version_service import VersionService
+from app.services.distribution_service import DistributionService
 from app.utils.logger import logger
 
 router = APIRouter(prefix="/api/versions", tags=["版本管理"])
@@ -80,6 +82,7 @@ async def list_versions(
             "version": v.version,
             "status": v.status,
             "is_loaded": bool(v.is_loaded),
+            "metrics": json.loads(v.metrics) if v.metrics else None,
             "trained_at": v.trained_at,
             "created_at": v.created_at,
         }
@@ -109,6 +112,42 @@ async def get_version(
         "trained_at": version.trained_at,
         "created_at": version.created_at,
     }
+
+
+@router.get("/{version_id}/distribution")
+async def get_distribution(
+    version_id: int,
+    service: VersionService = Depends(get_service),
+):
+    """获取版本的特征分布数据"""
+    version = await service.get_by_id(version_id)
+    if not version:
+        raise HTTPException(status_code=404, detail="版本不存在")
+
+    metrics = json.loads(version.metrics) if version.metrics else {}
+    distribution = metrics.get("distribution")
+
+    if not distribution:
+        raise HTTPException(status_code=404, detail="分布数据尚未生成，请先执行分析")
+
+    return distribution
+
+
+@router.post("/{version_id}/distribution/analyze")
+async def analyze_distribution(
+    version_id: int,
+    db: AsyncSession = Depends(get_db),
+):
+    """手动触发特征分布分析"""
+    dist_service = DistributionService(db)
+    try:
+        result = await dist_service.analyze_distribution(version_id)
+        return {"message": "分布分析完成", "data": result}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"分布分析失败: {e}")
+        raise HTTPException(status_code=500, detail=f"分布分析失败: {str(e)}")
 
 
 @router.delete("/{version_id}")

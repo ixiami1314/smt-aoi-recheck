@@ -3,10 +3,13 @@
     <el-row :gutter="16">
       <!-- GPU 状态卡片 -->
       <el-col :span="12">
-        <el-card shadow="hover">
+        <el-card shadow="hover" class="glow-card">
           <template #header>
             <div class="card-header">
-              <span>GPU 状态</span>
+              <div class="card-title">
+                <el-icon class="card-icon cyan"><Cpu /></el-icon>
+                <span>GPU 状态</span>
+              </div>
             </div>
           </template>
           <div v-if="gpuLoading" class="loading-wrapper">
@@ -30,6 +33,7 @@
                   :stroke-width="18"
                   :text-inside="true"
                   :format="() => memoryPercent + '%'"
+                  color="#1b2a4a"
                 />
               </div>
               <div class="progress-item">
@@ -52,10 +56,13 @@
 
       <!-- 系统信息卡片 -->
       <el-col :span="12">
-        <el-card shadow="hover">
+        <el-card shadow="hover" class="glow-card">
           <template #header>
             <div class="card-header">
-              <span>系统信息</span>
+              <div class="card-title">
+                <el-icon class="card-icon green"><InfoFilled /></el-icon>
+                <span>系统信息</span>
+              </div>
             </div>
           </template>
           <div v-if="sysLoading" class="loading-wrapper">
@@ -92,10 +99,13 @@
     <el-row :gutter="16" style="margin-top: 16px">
       <!-- 模型概览卡片 -->
       <el-col :span="12">
-        <el-card shadow="hover">
+        <el-card shadow="hover" class="glow-card">
           <template #header>
             <div class="card-header">
-              <span>模型概览</span>
+              <div class="card-title">
+                <el-icon class="card-icon cyan"><Box /></el-icon>
+                <span>模型概览</span>
+              </div>
               <el-tag size="small" type="info">共 {{ models.length }} 个</el-tag>
             </div>
           </template>
@@ -127,17 +137,22 @@
 
       <!-- 快捷操作卡片 -->
       <el-col :span="12">
-        <el-card shadow="hover">
+        <el-card shadow="hover" class="glow-card">
           <template #header>
             <div class="card-header">
-              <span>快捷操作</span>
+              <div class="card-title">
+                <el-icon class="card-icon green"><Promotion /></el-icon>
+                <span>快捷操作</span>
+              </div>
             </div>
           </template>
           <div class="quick-actions">
             <el-button type="primary" @click="$router.push('/models')">
+              <el-icon style="margin-right: 4px"><Grid /></el-icon>
               查看模型列表
             </el-button>
             <el-button @click="$router.push('/system')">
+              <el-icon style="margin-right: 4px"><Monitor /></el-icon>
               系统监控
             </el-button>
           </div>
@@ -177,9 +192,9 @@ const memoryPercent = computed(() => {
 // GPU 利用率颜色
 const utilizationColor = computed(() => {
   const v = gpuInfo.value?.utilization ?? 0
-  if (v < 30) return '#67c23a'
-  if (v < 70) return '#e6a23c'
-  return '#f56c6c'
+  if (v < 30) return '#67C23A'
+  if (v < 70) return '#E6A23C'
+  return '#F56C6C'
 })
 
 // 格式化显存 (MB -> GB)
@@ -234,12 +249,35 @@ onMounted(async () => {
   padding: 4px 0;
 }
 
+.glow-card {
+  transition: box-shadow 0.3s ease;
+}
+.glow-card:hover {
+  box-shadow: 0 0 15px rgba(0, 212, 255, 0.08);
+}
+
 .card-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   font-weight: 600;
   font-size: 15px;
+}
+
+.card-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.card-icon {
+  font-size: 18px;
+}
+.card-icon.cyan {
+  color: #1b2a4a;
+}
+.card-icon.green {
+  color: #67C23A;
 }
 
 .loading-wrapper,
@@ -265,7 +303,7 @@ onMounted(async () => {
   display: block;
   margin-bottom: 6px;
   font-size: 13px;
-  color: #606266;
+  color: #909399;
 }
 
 .model-list {
@@ -275,7 +313,7 @@ onMounted(async () => {
 
 .model-item {
   padding: 10px 0;
-  border-bottom: 1px solid #f0f0f0;
+  border-bottom: 1px solid #ebeef5;
 }
 
 .model-item:last-child {
@@ -291,6 +329,7 @@ onMounted(async () => {
 .model-name {
   font-size: 14px;
   font-weight: 500;
+  color: #303133;
 }
 
 .model-item-meta {

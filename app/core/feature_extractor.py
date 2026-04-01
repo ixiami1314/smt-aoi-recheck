@@ -1,6 +1,5 @@
 import numpy as np
 import torch
-import torch.nn as nn
 from typing import Optional, List
 
 from app.utils.logger import logger
@@ -42,31 +41,8 @@ class YOLOFeatureExtractor:
         self.model = YOLO(model_path)
         self.model.to(self.device)
         self.model.eval()
-
-        # 获取模型信息
-        # YOLO分类模型的特征维度取决于模型结构
-        # 我们需要通过一次前向传播来确定
-        self._determine_feature_dim()
-        logger.info(f"YOLO模型加载完成, 特征维度: {self.feature_dim}")
-
-    def _determine_feature_dim(self):
-        """确定特征维度"""
-        # 创建一个假的输入来确定特征维度
-        with torch.no_grad():
-            # YOLO分类模型默认输入大小
-            dummy_input = torch.zeros(1, 3, 224, 224).to(self.device)
-
-            # 获取模型输出
-            # YOLO分类模型的输出包含probs
-            try:
-                result = self.model(dummy_input)
-                if hasattr(result[0], 'probs'):
-                    # 特征维度 = 分类头之前的维度
-                    # 对于YOLOv8n-cls，通常是512
-                    self.feature_dim = 512  # 默认值，可能需要调整
-            except Exception as e:
-                logger.warning(f"无法确定特征维度: {e}")
-                self.feature_dim = 512
+        self.model_path = model_path
+        logger.info(f"YOLO模型加载完成")
 
     def load_model(self, model_path: str):
         """加载模型（延迟加载）"""
@@ -86,14 +62,11 @@ class YOLOFeatureExtractor:
         if self.model is None:
             raise ValueError("模型未加载，请先调用 load_model() 或初始化时指定 model_path")
 
-        with torch.no_grad():
-            # YOLO推理
-            result = self.model(image_path, verbose=False)[0]
+        features = self._extract_features_from_model(image_path)
 
-            # 获取特征
-            # YOLO分类模型的特征在分类之前
-            # 我们需要从模型的backbone提取特征
-            features = self._extract_features_from_model(image_path)
+        # 展平
+        if features.ndim > 1:
+            features = features.reshape(-1)
 
         # L2归一化
         norm = np.linalg.norm(features)
@@ -105,127 +78,83 @@ class YOLOFeatureExtractor:
     def _extract_features_from_model(self, image_path: str) -> np.ndarray:
         """从YOLO模型提取特征
 
-        使用模型的backbone提取特征，不使用分类头。
+        通过手动遍历模型层，在分类头之前的backbone最后一层截取特征向量。
+        YOLOv8分类模型结构:
+          model.model (ClassificationModel)
+            └─ children()[0] (nn.Sequential)
+                ├─ [0-7] Conv/C2f backbone layers
+                ├─ [8] C2f (最后一个backbone层, 输出 [B, 256, 7, 7])
+                └─ [9] Classify (分类头, 输出分类结果)
+        我们在 sublayer[8] 截取 backbone 特征。
         """
         from PIL import Image
         import torchvision.transforms as transforms
 
-        # 预处理图像
+        # 预处理图像 - 仅 resize 和 to_tensor (0-1范围)
+        # YOLO内部会自动处理归一化, 不需要额外的ImageNet normalize
         preprocess = transforms.Compose([
             transforms.Resize((224, 224)),
             transforms.ToTensor(),
-            transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
         ])
 
         img = Image.open(image_path).convert("RGB")
         img_tensor = preprocess(img).unsqueeze(0).to(self.device)
 
-        # 获取backbone特征
         with torch.no_grad():
-            # 访问模型的backbone部分
-            # YOLO分类模型结构: model.model 是 nn.Sequential
-            # 最后几层通常是池化和分类头，我们需要在这之前提取特征
+            features = None
 
-            # 方案1: 使用forward_features方法（如果存在）
-            if hasattr(self.model.model, 'forward_features'):
-                features = self.model.model.forward_features(img_tensor)
-            else:
-                # 方案2: 手动提取
-                # 遍历模型的层，在分类头之前提取特征
+            def hook_fn(module, input, output):
+                nonlocal features
+                features = output
+
+            try:
+                # YOLOv8分类模型: model.model → children()[0] 是 nn.Sequential
+                # Sequential 内包含 10 个子层, sublayer[8] 是最后一个 C2f backbone 层
+                inner_model = self.model.model
+                top_children = list(inner_model.children())
+
+                if len(top_children) == 1:
+                    # 标准 YOLOv8 结构: 外层只有 Sequential
+                    seq = top_children[0]
+                    sublayers = list(seq.children())
+                    # 倒数第二个子层是 backbone 最后一层 (C2f)
+                    target = sublayers[-2]
+                else:
+                    # 降级: 取倒数第二个子层
+                    target = top_children[-2]
+
+                logger.debug(f"Hook目标层: {type(target).__name__}")
+                hook_handle = target.register_forward_hook(hook_fn)
+                _ = self.model(img_tensor)
+                hook_handle.remove()
+            except Exception as e:
+                logger.warning(f"Hook方式提取特征失败: {e}，尝试手动遍历")
+                # 降级方案: 手动逐层前向传播到backbone最后一层
                 x = img_tensor
-                features = None
+                inner_model = self.model.model
+                top_children = list(inner_model.children())
+                if len(top_children) == 1:
+                    sublayers = list(top_children[0].children())
+                    for layer in sublayers[:-1]:  # 排除 Classify 层
+                        x = layer(x)
+                else:
+                    for layer in top_children[:-1]:
+                        x = layer(x)
+                features = x
 
-                # YOLOv8分类模型结构
-                for i, module in enumerate(self.model.model.children()):
-                    x = module(x)
-                    # 倒数第2或第3层通常是特征层
-                    # GlobalPool 和 Classify 是最后两层
-                    if i == len(list(self.model.model.children())) - 2:
-                        features = x
-                        break
-
-                if features is None:
-                    features = x
-
-            # 展平特征
-            features = features.squeeze().cpu().numpy()
-
-        return features
-
-    def extract_batch(self, image_paths: List[str]) -> np.ndarray:
-        """批量提取特征"""
-        features = []
-        for path in image_paths:
-            feat = self.extract(path)
-            features.append(feat)
-        return np.array(features)
-
-    @staticmethod
-    def cosine_similarity(vec1: np.ndarray, vec2: np.ndarray) -> float:
-        """计算余弦相似度"""
-        return float(np.dot(vec1, vec2))
-
-
-class ResNetFeatureExtractor:
-    """基于ResNet50的特征提取器（备用方案）"""
-
-    def __init__(self, device: Optional[str] = None):
-        from torchvision import models, transforms
-
-        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        logger.info(f"ResNetFeatureExtractor 初始化，设备: {self.device}")
-
-        # 加载预训练ResNet50
-        resnet = models.resnet50(weights=models.ResNet50_Weights.IMAGENET1K_V2)
-
-        # 移除最后的全连接层，保留特征提取部分
-        self.model = nn.Sequential(*list(resnet.children())[:-1])
-        self.model.to(self.device)
-        self.model.eval()
-
-        # 图像预处理
-        self.preprocess = transforms.Compose([
-            transforms.Resize(256),
-            transforms.CenterCrop(224),
-            transforms.ToTensor(),
-            transforms.Normalize(
-                mean=[0.485, 0.456, 0.406],
-                std=[0.229, 0.224, 0.225]
-            ),
-        ])
-
-    def extract(self, image_path: str) -> np.ndarray:
-        """提取图像特征向量"""
-        from PIL import Image
-
-        img = Image.open(image_path).convert("RGB")
-        img_tensor = self.preprocess(img).unsqueeze(0).to(self.device)
-
-        with torch.no_grad():
-            features = self.model(img_tensor)
-
-        features = features.squeeze().cpu().numpy()
-
-        # L2归一化
-        norm = np.linalg.norm(features)
-        if norm > 0:
-            features = features / norm
+            # 转为 numpy
+            if isinstance(features, torch.Tensor):
+                features = features.detach().cpu().numpy().flatten()
+            elif isinstance(features, (tuple, list)):
+                features = features[0]
+                if isinstance(features, torch.Tensor):
+                    features = features.detach().cpu().numpy().flatten()
+                else:
+                    features = np.array(features).flatten()
+            else:
+                features = np.array(features).flatten()
 
         return features
-
-    def extract_batch(self, image_paths: List[str]) -> np.ndarray:
-        """批量提取特征"""
-        features = []
-        for path in image_paths:
-            feat = self.extract(path)
-            features.append(feat)
-        return np.array(features)
-
-    @staticmethod
-    def cosine_similarity(vec1: np.ndarray, vec2: np.ndarray) -> float:
-        """计算余弦相似度"""
-        return float(np.dot(vec1, vec2))
-
 
 # 全局特征提取器实例
 _extractor: Optional[YOLOFeatureExtractor] = None
@@ -236,7 +165,7 @@ def get_extractor(model_path: Optional[str] = None) -> YOLOFeatureExtractor:
 
     Args:
         model_path: YOLO模型路径。如果为None，返回一个未初始化的提取器，
-                   需要后续调用 load_model() 加载模型。
+                   送要后续调用 load_model() 加载模型。
 
     Returns:
         YOLOFeatureExtractor 实例
@@ -248,8 +177,3 @@ def get_extractor(model_path: Optional[str] = None) -> YOLOFeatureExtractor:
         # 如果提供了新的模型路径，重新加载
         _extractor._load_model(model_path)
     return _extractor
-
-
-def get_resnet_extractor() -> ResNetFeatureExtractor:
-    """获取ResNet特征提取器（备用方案）"""
-    return ResNetFeatureExtractor()

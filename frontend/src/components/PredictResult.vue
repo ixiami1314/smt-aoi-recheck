@@ -1,7 +1,10 @@
 <template>
   <el-card class="predict-result-card" shadow="hover">
     <template #header>
-      <span class="result-title">推理结果</span>
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <el-icon style="color: #1b2a4a;"><Aim /></el-icon>
+        <span class="result-title">推理结果</span>
+      </div>
     </template>
 
     <div class="result-content">
@@ -34,7 +37,7 @@
               :stroke-width="12"
               :show-text="true"
               :format="(p: number) => p.toFixed(1) + '%'"
-              color="#67c23a"
+              color="#67C23A"
             />
           </div>
           <div class="prob-item">
@@ -44,7 +47,7 @@
               :stroke-width="12"
               :show-text="true"
               :format="(p: number) => p.toFixed(1) + '%'"
-              color="#f56c6c"
+              color="#F56C6C"
             />
           </div>
         </div>
@@ -90,7 +93,7 @@ const predictionClass = computed(() => {
 })
 
 const progressColor = computed(() => {
-  return props.result.prediction === 'OK' ? '#67c23a' : '#f56c6c'
+  return props.result.prediction === 'OK' ? '#67C23A' : '#F56C6C'
 })
 </script>
 
@@ -101,6 +104,7 @@ const progressColor = computed(() => {
 .result-title {
   font-size: 16px;
   font-weight: 600;
+  color: #303133;
 }
 .result-content {
   display: flex;
@@ -117,10 +121,10 @@ const progressColor = computed(() => {
   letter-spacing: 4px;
 }
 .ok-prediction {
-  color: #67c23a;
+  color: #67C23A;
 }
 .ng-prediction {
-  color: #f56c6c;
+  color: #F56C6C;
 }
 .section-label {
   font-size: 13px;
@@ -150,10 +154,10 @@ const progressColor = computed(() => {
   text-align: center;
 }
 .ok-label {
-  color: #67c23a;
+  color: #67C23A;
 }
 .ng-label {
-  color: #f56c6c;
+  color: #F56C6C;
 }
 .time-info {
   display: flex;

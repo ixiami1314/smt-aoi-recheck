@@ -80,7 +80,7 @@ async def gpu_status():
         if not torch.cuda.is_available():
             return {"cuda_available": False}
 
-        total_mem = torch.cuda.get_device_properties(0).total_mem
+        total_mem = torch.cuda.get_device_properties(0).total_memory
         used_mem = torch.cuda.memory_allocated(0)
         return {
             "cuda_available": True,

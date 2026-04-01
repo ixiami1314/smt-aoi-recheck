@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sklearn.cluster import DBSCAN
 
 from app.models.db_models import ModelPrototype, ImageRecordNew, Model, ModelVersion
-from app.core.feature_extractor import get_extractor, get_resnet_extractor
+from app.core.feature_extractor import get_extractor
 from app.utils.logger import logger
 
 
@@ -17,7 +17,6 @@ class PrototypeService:
 
     def __init__(self, db: AsyncSession):
         self.db = db
-        self.extractor = get_extractor()
 
     async def train_prototypes(
         self,
@@ -45,21 +44,17 @@ class PrototypeService:
         eps = params.get("eps", 0.3)
         min_samples = params.get("min_samples", 3)
         min_cluster_ratio = params.get("min_cluster_ratio", 0.05)
-        version_id = params.get("version_id")  # 指定YOLO模型版本
 
         logger.info(f"[参数] eps={eps}, min_samples={min_samples}, min_cluster_ratio={min_cluster_ratio}")
 
-        # 获取用于特征提取的YOLO模型路径
-        yolo_model_path = await self._get_yolo_model_path(model_id, version_id)
-        feature_extractor_type = "ResNet"  # 默认
-
+        # 获取YOLO模型路径（使用激活版本的训练模型作为特征提取器）
+        yolo_model_path = await self._get_yolo_model_path(model_id)
         if yolo_model_path:
-            logger.info(f"[YOLO模型] 使用模型: {yolo_model_path}")
-            self.extractor.load_model(yolo_model_path)
-            feature_extractor_type = "YOLO"
+            logger.info(f"[特征提取] 使用YOLO训练模型提取特征: {yolo_model_path}")
+            self.extractor = get_extractor(yolo_model_path)
         else:
-            logger.warning("[YOLO模型] 未找到训练好的YOLO模型，将使用ResNet备用方案")
-            self.extractor = get_resnet_extractor()
+            logger.warning("[特征提取] 未找到激活的YOLO版本，尝试使用已有特征向量")
+            self.extractor = None
 
         # 1. 获取OK和NG图片
         ok_images = await self._get_images_by_label(model_id, batch_ids, "OK")
@@ -119,6 +114,24 @@ class PrototypeService:
         logger.info("=" * 60)
         return result
 
+    async def _get_yolo_model_path(self, model_id: int) -> Optional[str]:
+        """获取模型激活版本的YOLO模型文件路径"""
+        # 获取模型
+        stmt = select(Model).where(Model.id == model_id)
+        result = await self.db.execute(stmt)
+        model = result.scalar_one_or_none()
+        if not model or not model.active_version_id:
+            return None
+
+        # 获取激活版本
+        stmt = select(ModelVersion).where(ModelVersion.id == model.active_version_id)
+        result = await self.db.execute(stmt)
+        version = result.scalar_one_or_none()
+        if not version or not version.file_path:
+            return None
+
+        return version.file_path
+
     async def _get_images_by_label(
         self,
         model_id: int,
@@ -133,51 +146,6 @@ class PrototypeService:
         )
         result = await self.db.execute(stmt)
         return list(result.scalars().all())
-
-    async def _get_yolo_model_path(
-        self,
-        model_id: int,
-        version_id: Optional[int] = None,
-    ) -> Optional[str]:
-        """获取用于特征提取的YOLO模型路径
-
-        优先级:
-        1. 指定的version_id对应的模型
-        2. 模型的激活版本
-        3. 最新训练完成的版本
-
-        Returns:
-            模型路径，如果没有则返回None
-        """
-        # 查找版本
-        stmt = select(ModelVersion).where(
-            ModelVersion.model_id == model_id,
-            ModelVersion.status == "completed",
-            ModelVersion.file_path.isnot(None),
-        )
-
-        if version_id:
-            stmt = stmt.where(ModelVersion.id == version_id)
-        else:
-            # 优先使用激活版本
-            model_stmt = select(Model).where(Model.id == model_id)
-            model_result = await self.db.execute(model_stmt)
-            model = model_result.scalar_one_or_none()
-
-            if model and model.active_version_id:
-                stmt = stmt.where(ModelVersion.id == model.active_version_id)
-            else:
-                # 使用最新版本
-                stmt = stmt.order_by(ModelVersion.version.desc())
-
-        stmt = stmt.limit(1)
-        result = await self.db.execute(stmt)
-        version = result.scalar_one_or_none()
-
-        if version and version.file_path:
-            return version.file_path
-
-        return None
 
     async def _cluster_and_extract(
         self,
@@ -202,11 +170,13 @@ class PrototypeService:
                 if img.feature_vector:
                     # 使用已有特征
                     feat = np.array(json.loads(img.feature_vector))
-                else:
-                    # 提取新特征
+                elif self.extractor:
+                    # 使用YOLO模型提取新特征
                     feat = self.extractor.extract(img.file_path)
                     # 保存特征到图片记录
                     img.feature_vector = json.dumps(feat.tolist())
+                else:
+                    raise ValueError("无特征提取器，且图片无已有特征")
                 features.append(feat)
                 valid_images.append(img)
 
@@ -283,22 +253,35 @@ class PrototypeService:
                 logger.info(f"  [{label}] 聚类 {cluster_id} 太小 ({cluster_count}/{n_samples} < {min_cluster_ratio})，跳过")
                 continue
 
-            # 计算聚类内的平均相似度
-            intra_sims = []
-            for i in range(len(cluster_features)):
-                for j in range(i + 1, len(cluster_features)):
-                    intra_sims.append(self._cosine_similarity(cluster_features[i], cluster_features[j]))
-
-            if intra_sims:
-                avg_intra_sim = np.mean(intra_sims)
-                logger.info(f"  [{label}] 聚类 {cluster_id} 内部平均相似度: {avg_intra_sim:.4f}")
-
-            # 原型 = 聚类中心的特征
+            # 原型 = 聚类中心的特征（先计算，后续紧密度分析要用）
             prototype_feature = np.mean(cluster_features, axis=0)
             # L2归一化
             norm = np.linalg.norm(prototype_feature)
             if norm > 0:
                 prototype_feature = prototype_feature / norm
+
+            # 计算聚类内的平均相似度和紧密度
+            compactness = 0.0
+            spread = 0.0
+            avg_intra_sim = 0.0
+
+            if len(cluster_features) > 1:
+                # 使用矩阵运算加速
+                pairwise_sim = cluster_features @ cluster_features.T
+                np.fill_diagonal(pairwise_sim, np.nan)
+                avg_intra_sim = float(np.nanmean(pairwise_sim))
+                compactness = round(float(np.nanmean(1 - pairwise_sim)), 4)
+
+                # spread: 到质心距离的标准差
+                dists_to_centroid = 1 - cluster_features @ prototype_feature
+                spread = round(float(np.std(dists_to_centroid)), 4)
+            elif len(cluster_features) == 1:
+                avg_intra_sim = 1.0
+                compactness = 0.0
+                spread = 0.0
+
+            logger.info(f"  [{label}] 聚类 {cluster_id}: 样本数={cluster_count}, "
+                       f"avg_intra_sim={avg_intra_sim:.4f}, compactness={compactness:.4f}, spread={spread:.4f}")
 
             # 找最接近中心的图片作为代表
             distances = [
@@ -316,7 +299,9 @@ class PrototypeService:
                 "feature": prototype_feature,
                 "sample_count": cluster_count,
                 "representative_image_id": cluster_images[rep_idx].id,
-                "avg_intra_similarity": float(np.mean(intra_sims)) if intra_sims else 0.0,
+                "avg_intra_similarity": round(avg_intra_sim, 4),
+                "compactness": compactness,
+                "spread": spread,
             })
 
         return prototypes
@@ -336,6 +321,11 @@ class PrototypeService:
             sample_count=proto["sample_count"],
             representative_image_id=proto.get("representative_image_id"),
             source_batches=json.dumps(batch_ids),
+            metrics=json.dumps({
+                "compactness": proto.get("compactness", 0.0),
+                "avg_intra_similarity": proto.get("avg_intra_similarity", 0.0),
+                "spread": proto.get("spread", 0.0),
+            }),
         )
         self.db.add(prototype)
 
@@ -369,12 +359,22 @@ class PrototypeService:
         ng_protos = []
 
         for p in prototypes:
+            proto_metrics = {}
+            if p.metrics:
+                try:
+                    proto_metrics = json.loads(p.metrics)
+                except (json.JSONDecodeError, TypeError):
+                    pass
+
             proto_info = {
                 "id": p.id,
+                "prototype_type": p.prototype_type,
                 "cluster_id": p.cluster_id,
                 "sample_count": p.sample_count,
                 "representative_image_id": p.representative_image_id,
+                "source_batches": json.loads(p.source_batches) if p.source_batches else [],
                 "created_at": p.created_at.isoformat() if p.created_at else None,
+                **proto_metrics,
             }
 
             if p.prototype_type == "OK":
