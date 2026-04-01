@@ -1,3 +1,4 @@
+import json
 from typing import Optional, List
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,16 +13,25 @@ class ModelService:
     def __init__(self, db: AsyncSession):
         self.db = db
 
-    async def create_model(self, name: str, model_type: ModelType) -> Model:
+    async def create_model(
+        self,
+        name: str,
+        model_type: str,
+        model_engine_type: str = "classification",
+        classes: Optional[List[str]] = None,
+        description: Optional[str] = None,
+    ) -> Model:
         """创建模型"""
-        # 检查名称是否已存在
         existing = await self.get_by_name(name)
         if existing:
             raise ValueError(f"模型名称已存在: {name}")
 
         model = Model(
             name=name,
-            type=model_type.value,
+            type=model_type,
+            model_type=model_engine_type,
+            classes=json.dumps(classes or ["OK", "NG"]),
+            description=description,
         )
         self.db.add(model)
         await self.db.commit()

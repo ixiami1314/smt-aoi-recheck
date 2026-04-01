@@ -1,9 +1,10 @@
+import json
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.database import get_db
-from app.models.schemas import ModelType, ModelCreate, ModelResponse
+from app.models.schemas import ModelType, ModelCreate, ModelResponse, ModelCreateNew, ModelResponseNew
 from app.services.model_service import ModelService
 from app.utils.logger import logger
 
@@ -14,25 +15,38 @@ def get_service(db: AsyncSession = Depends(get_db)) -> ModelService:
     return ModelService(db)
 
 
-@router.post("", response_model=ModelResponse, status_code=201)
+@router.post("", status_code=201)
 async def create_model(
-    request: ModelCreate,
+    request: ModelCreateNew,
     req: Request,
     service: ModelService = Depends(get_service),
 ):
-    """创建模型"""
+    """创建模型（支持 classification/detection）"""
     client_ip = req.client.host if req.client else "unknown"
-    logger.info(f"[API] 创建模型: name={request.name}, type={request.type.value}, client={client_ip}")
+    logger.info(
+        f"[API] 创建模型: name={request.name}, type={request.type.value}, "
+        f"model_type={request.model_type.value}, client={client_ip}"
+    )
 
     try:
-        model = await service.create_model(request.name, request.type)
-        return ModelResponse(
-            id=model.id,
-            name=model.name,
-            type=model.type,
-            active_version_id=model.active_version_id,
-            created_at=model.created_at,
+        model = await service.create_model(
+            name=request.name,
+            model_type=request.type.value,
+            model_engine_type=request.model_type.value,
+            classes=request.classes,
+            description=request.description,
         )
+        return {
+            "id": model.id,
+            "name": model.name,
+            "type": model.type,
+            "model_type": model.model_type or "classification",
+            "classes": json.loads(model.classes) if model.classes else None,
+            "description": model.description,
+            "active_version_id": model.active_version_id,
+            "created_at": model.created_at,
+            "updated_at": model.updated_at,
+        }
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -46,8 +60,12 @@ async def list_models(service: ModelService = Depends(get_service)):
             "id": m.id,
             "name": m.name,
             "type": m.type,
+            "model_type": getattr(m, 'model_type', 'classification') or 'classification',
+            "classes": json.loads(m.classes) if m.classes else None,
+            "description": getattr(m, 'description', None),
             "active_version_id": m.active_version_id,
             "created_at": m.created_at,
+            "updated_at": m.updated_at,
         }
         for m in models
     ]
@@ -67,8 +85,12 @@ async def get_model(
         "id": model.id,
         "name": model.name,
         "type": model.type,
+        "model_type": getattr(model, 'model_type', 'classification') or 'classification',
+        "classes": json.loads(model.classes) if model.classes else None,
+        "description": getattr(model, 'description', None),
         "active_version_id": model.active_version_id,
         "created_at": model.created_at,
+        "updated_at": model.updated_at,
     }
 
 

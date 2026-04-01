@@ -6,10 +6,11 @@ from collections import OrderedDict
 import torch
 from ultralytics import YOLO
 
+from app.core.engine import InferenceEngine
 from app.utils.logger import logger
 
 
-class YOLOClassifier:
+class YOLOClassifier(InferenceEngine):
     """YOLO分类器封装"""
 
     def __init__(
@@ -21,6 +22,10 @@ class YOLOClassifier:
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.model = None
         self.class_names = ["NG", "OK"]  # 默认类别
+
+    @property
+    def engine_type(self) -> str:
+        return "classification"
 
     def load(self):
         """加载模型"""
@@ -96,53 +101,75 @@ class YOLOClassifier:
 
 
 class ModelManager:
-    """模型管理器 - 管理多个模型的加载/卸载"""
+    """统一的模型缓存管理，支持分类和检测引擎"""
 
     def __init__(self, max_models: int = 5):
         self.max_models = max_models
-        self.models: OrderedDict[str, YOLOClassifier] = OrderedDict()
+        self._engines: OrderedDict[str, InferenceEngine] = OrderedDict()
 
-    def get_model(
+    def get_engine(
         self,
-        group_type: str,
-        group_id: str,
+        model_key: str,
         model_path: str,
-    ) -> YOLOClassifier:
-        """获取模型（如未加载则加载）"""
-        key = f"{group_type}_{group_id}"
+        engine_type: str = "classification",
+    ) -> InferenceEngine:
+        """获取引擎（如未加载则加载）"""
+        if model_key in self._engines:
+            self._engines.move_to_end(model_key)
+            return self._engines[model_key]
 
-        if key in self.models:
-            # 移到末尾（LRU）
-            self.models.move_to_end(key)
-            return self.models[key]
+        # LRU 淘汰
+        while len(self._engines) >= self.max_models:
+            oldest_key = next(iter(self._engines))
+            self._engines[oldest_key].unload()
+            del self._engines[oldest_key]
+            logger.info(f"LRU卸载引擎: {oldest_key}")
 
-        # 检查是否需要卸载旧模型
-        while len(self.models) >= self.max_models:
-            oldest_key = next(iter(self.models))
-            self.models[oldest_key].unload()
-            del self.models[oldest_key]
-            logger.info(f"LRU卸载模型: {oldest_key}")
+        # 根据类型创建引擎
+        if engine_type == "detection":
+            from app.core.detector import YOLODetector
+            engine = YOLODetector(model_path)
+        else:
+            engine = YOLOClassifier(model_path)
+        engine.load()
+        self._engines[model_key] = engine
 
-        # 加载新模型
-        classifier = YOLOClassifier(model_path)
-        classifier.load()
-        self.models[key] = classifier
+        return engine
 
-        return classifier
+    def load_engine(
+        self,
+        model_key: str,
+        model_path: str,
+        engine_type: str = "classification",
+    ) -> InferenceEngine:
+        """显式加载引擎"""
+        if model_key in self._engines:
+            self._engines.move_to_end(model_key)
+            return self._engines[model_key]
+        return self.get_engine(model_key, model_path, engine_type)
 
-    def unload_model(self, group_type: str, group_id: str) -> bool:
-        """卸载指定模型"""
-        key = f"{group_type}_{group_id}"
-
-        if key in self.models:
-            self.models[key].unload()
-            del self.models[key]
+    def unload_engine(self, model_key: str) -> bool:
+        """卸载指定引擎"""
+        if model_key in self._engines:
+            self._engines[model_key].unload()
+            del self._engines[model_key]
             return True
         return False
 
     def list_loaded(self) -> List[str]:
-        """列出已加载的模型"""
-        return list(self.models.keys())
+        """列出已加载的引擎"""
+        return list(self._engines.keys())
+
+    # 保留旧接口兼容性（逐步废弃）
+    def get_model(self, group_type: str, group_id: str, model_path: str) -> "YOLOClassifier":
+        """兼容旧接口"""
+        key = f"{group_type}_{group_id}"
+        return self.get_engine(key, model_path, "classification")
+
+    def unload_model(self, group_type: str, group_id: str) -> bool:
+        """兼容旧接口"""
+        key = f"{group_type}_{group_id}"
+        return self.unload_engine(key)
 
 
 # 全局模型管理器

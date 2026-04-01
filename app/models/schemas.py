@@ -231,3 +231,61 @@ class PredictRequestNew(BaseModel):
 class VersionLoadRequest(BaseModel):
     """版本操作请求"""
     version_id: int
+
+
+class ModelEngineType(str, Enum):
+    """模型引擎类型"""
+    CLASSIFICATION = "classification"
+    DETECTION = "detection"
+
+
+class ModelCreateNew(BaseModel):
+    """创建模型请求（中间件版）"""
+    name: str
+    type: ModelType
+    model_type: ModelEngineType = ModelEngineType.CLASSIFICATION
+    classes: Optional[List[str]] = ["OK", "NG"]
+    description: Optional[str] = None
+
+
+class ModelResponseNew(BaseModel):
+    """模型响应（中间件版）"""
+    id: int
+    name: str
+    type: str
+    model_type: str
+    classes: Optional[List[str]] = None
+    description: Optional[str] = None
+    active_version_id: Optional[int] = None
+    created_at: datetime
+    updated_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
+class PredictResponseClassification(BaseModel):
+    """分类推理响应"""
+    model_id: int
+    model_name: str
+    version: int
+    prediction: str
+    confidence: float
+    probabilities: dict
+    inference_time_ms: float
+
+
+class Detection(BaseModel):
+    """单个检测结果"""
+    class_name: str
+    confidence: float
+    bbox: List[float]  # [x1, y1, x2, y2]
+
+
+class PredictResponseDetection(BaseModel):
+    """检测推理响应"""
+    model_id: int
+    model_name: str
+    version: int
+    detections: List[Detection]
+    inference_time_ms: float

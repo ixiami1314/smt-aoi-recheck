@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import Column, Integer, String, DateTime, Float, Text, ForeignKey
+from sqlalchemy import Column, Integer, String, DateTime, Float, Text, Boolean, ForeignKey
 from sqlalchemy.types import LargeBinary
 
 from app.models.database import Base
@@ -80,6 +80,9 @@ class Model(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     name = Column(String(100), nullable=False, unique=True)  # 模型名称，如 "P080"
     type = Column(String(20), nullable=False)  # "point" | "part"
+    model_type = Column(String(20), default="classification")  # "classification" | "detection"
+    classes = Column(Text, nullable=True)  # JSON: ["OK", "NG"] or ["xuhan", ...]
+    description = Column(Text, nullable=True)
     active_version_id = Column(Integer, ForeignKey("model_versions.id"), nullable=True)
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
@@ -110,6 +113,7 @@ class ImageRecordNew(Base):
     label = Column(String(10), nullable=False)  # OK, NG, NA
     batch_id = Column(String(100), nullable=False, index=True)
     feature_vector = Column(Text, nullable=True)
+    is_deleted = Column(Boolean, default=False)  # 逻辑删除标记，训练时跳过
     created_at = Column(DateTime, default=datetime.now)
 
 
@@ -156,4 +160,24 @@ class ModelPrototype(Base):
     # 来源批次
     source_batches = Column(Text, nullable=True)  # JSON list of batch_ids
 
+    # 聚类质量指标
+    metrics = Column(Text, nullable=True)  # JSON: {compactness, avg_intra_similarity, spread}
+
     created_at = Column(DateTime, default=datetime.now)
+
+
+class ClassifyTask(Base):
+    """自动分类任务历史记录"""
+    __tablename__ = "classify_tasks"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    directory = Column(String(500), nullable=False, unique=True, index=True)
+    task_id = Column(String(50), nullable=False)
+    recursive = Column(Boolean, default=False)
+    total_images = Column(Integer, default=0)
+    total_categories = Column(Integer, default=0)
+    duration_ms = Column(Float, default=0)
+    status = Column(String(20), default="analyzed")  # analyzed / confirmed
+    result_json = Column(Text, nullable=False)  # 完整分析结果 JSON
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)

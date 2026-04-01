@@ -104,12 +104,9 @@ class VersionService:
             raise ValueError("关联模型不存在")
 
         # 加载到内存
+        engine_type = getattr(model, 'model_type', 'classification') or 'classification'
         model_key = f"{model.name}_v{version.version}"
-        self.model_manager.get_model(
-            model_key,
-            model_key,
-            version.file_path,
-        )
+        self.model_manager.load_engine(model_key, version.file_path, engine_type)
 
         version.is_loaded = 1
         await self.db.commit()
@@ -129,7 +126,7 @@ class VersionService:
 
         if model:
             model_key = f"{model.name}_v{version.version}"
-            self.model_manager.unload_model(model_key, model_key)
+            self.model_manager.unload_engine(model_key)
 
         version.is_loaded = 0
         await self.db.commit()

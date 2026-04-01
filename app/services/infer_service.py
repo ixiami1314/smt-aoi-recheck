@@ -46,22 +46,20 @@ class InferService:
         if not version.file_path:
             raise ValueError(f"版本模型文件不存在: version_id={version.id}")
 
-        # 获取分类器
+        # 根据模型类型获取对应引擎
+        engine_type = getattr(model, 'model_type', 'classification') or 'classification'
         model_key = f"{model.name}_v{version.version}"
-        classifier = self.model_manager.get_model(
-            model_key,
-            model_key,
-            version.file_path,
-        )
+        engine = self.model_manager.get_engine(model_key, version.file_path, engine_type)
 
         # 推理
-        result = classifier.predict(image_path)
+        result = engine.predict(image_path)
 
         duration = (time.time() - start_time) * 1000
 
         # 添加模型信息
         result["model_id"] = model_id
         result["model_name"] = model.name
+        result["model_type"] = engine_type
         result["version"] = version.version
         result["inference_time_ms"] = round(duration, 2)
 
@@ -69,9 +67,9 @@ class InferService:
         log_inference_event(
             model_id=model_id,
             image=Path(image_path).name,
-            prediction=result.get("prediction", "unknown"),
+            prediction=result.get("prediction", ""),
             confidence=result.get("confidence", 0),
-            mode="yolo",
+            mode=engine_type,
             duration_ms=duration,
         )
 
