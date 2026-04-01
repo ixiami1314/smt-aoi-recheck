@@ -38,13 +38,32 @@ class Settings(BaseSettings):
 
     # 模型配置
     default_model: str = "yolov8l-cls.pt"
-    feature_model: str = "resnet50"
+    feature_model: str = "yolov8n-cls.pt"
     max_gpu_models: int = 5
     img_size: int = 224
 
     # 训练配置
     default_epochs: int = 50
     default_batch_size: int = 32
+
+    # API 认证（逗号分隔的 API Key 列表，为空则不启用认证）
+    api_keys: str = ""  # 逗号分隔，如 "key1,key2,key3"
+
+    # 检测模型配置
+    base_detection_model: str = "yolov8n.pt"
+    max_detection_models: int = 2
+
+    @property
+    def api_key_list(self) -> list[str]:
+        """解析 API Key 列表"""
+        if not self.api_keys:
+            return []
+        return [k.strip() for k in self.api_keys.split(",") if k.strip()]
+
+    @property
+    def auth_enabled(self) -> bool:
+        """认证是否启用"""
+        return len(self.api_key_list) > 0
 
     class Config:
         env_file = ".env"

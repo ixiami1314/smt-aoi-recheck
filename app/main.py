@@ -1,13 +1,17 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
+from sqlalchemy import text
 
 from app.config import settings
-from app.api import data, similarity, train, infer, models, versions, prototypes
+from app.api import data, similarity, train, infer, models, versions, prototypes, auto_classify
 from app.models.database import init_db
+from app.middleware.auth import APIKeyMiddleware
+from app.middleware.error_handler import AppError, app_error_handler, validation_error_handler, generic_error_handler
 
 app = FastAPI(
     title=settings.app_name,
-    version="0.2.0",
+    version="0.3.0",
     description="SMT AOI AI复检系统 - 基于YOLO的NG图片智能复检（松耦合架构）",
 )
 
@@ -19,6 +23,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.add_middleware(APIKeyMiddleware)
+
 # 注册路由
 app.include_router(models.router)
 app.include_router(versions.router)
@@ -27,6 +33,11 @@ app.include_router(train.router)
 app.include_router(infer.router)
 app.include_router(similarity.router)
 app.include_router(prototypes.router)
+app.include_router(auto_classify.router)
+
+app.add_exception_handler(AppError, app_error_handler)
+app.add_exception_handler(RequestValidationError, validation_error_handler)
+app.add_exception_handler(Exception, generic_error_handler)
 
 
 @app.on_event("startup")
@@ -35,10 +46,30 @@ async def startup():
     await init_db()
 
 
-@app.get("/api/health")
+@app.get("/api/system/health")
 async def health_check():
-    """健康检查"""
-    return {"status": "ok", "version": "0.2.0"}
+    """健康检查（免认证）"""
+    db_ok = True
+    try:
+        from app.models.database import engine
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+    except Exception:
+        db_ok = False
+
+    gpu_available = False
+    try:
+        import torch
+        gpu_available = torch.cuda.is_available()
+    except ImportError:
+        pass
+
+    return {
+        "status": "healthy" if db_ok else "degraded",
+        "version": "0.3.0",
+        "db_ok": db_ok,
+        "gpu_available": gpu_available,
+    }
 
 
 @app.get("/api/system/gpu")
@@ -67,6 +98,6 @@ async def system_info():
     return {
         "python_version": platform.python_version(),
         "platform": platform.platform(),
-        "app_version": "0.2.0",
+        "app_version": "0.3.0",
         "data_dir": str(settings.data_dir),
     }
